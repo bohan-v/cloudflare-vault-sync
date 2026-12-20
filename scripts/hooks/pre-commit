@@ -1,0 +1,4 @@
+#!/usr/bin/env sh
+set -eu
+
+just fmt-check && just lint && just structure

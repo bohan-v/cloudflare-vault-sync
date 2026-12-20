@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.wrangler/
+.qa-runs/
+.pi/
+coverage/
+*.tsbuildinfo
+.DS_Store
+.env
+.env.*
+.dev.vars

@@ -1,0 +1,8 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./packages/protocol/tsconfig.build.json" },
+    { "path": "./packages/sync-core/tsconfig.build.json" },
+    { "path": "./apps/qa-harness/tsconfig.build.json" }
+  ]
+}
