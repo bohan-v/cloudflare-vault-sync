@@ -9,6 +9,7 @@ import {
   DEFAULT_LOCAL_BOOTSTRAP_SECRET,
   type LocalBackendInspector,
 } from "./backend-storage-inspector.js";
+import { createStagingBackendHandle } from "./staging-cleanup.js";
 
 const DEFAULT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const WORKER_NAME = "obsidian-sync-worker";
@@ -47,6 +48,8 @@ export interface StartQaBackendOptions {
   readonly stagingUrl?: string;
   readonly bootstrapEnrollmentSecret?: string;
   readonly allowInsecureLocalHttp?: boolean;
+  readonly localAllowQaVaultReset?: boolean;
+  readonly initialVaultIds?: readonly string[];
   readonly localBindHost?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly verifyHealthOnStart?: boolean;
@@ -176,6 +179,7 @@ function createLocalMiniflareInstance(params: {
   readonly outfile: string;
   readonly host: string;
   readonly bootstrapSecret: string;
+  readonly allowQaVaultReset?: boolean;
 }): Miniflare {
   return new Miniflare({
     ...convertV4MiniflareOptions({
@@ -186,7 +190,10 @@ function createLocalMiniflareInstance(params: {
       compatibilityDate: "2025-04-01",
       host: params.host,
       port: 0,
-      bindings: { BOOTSTRAP_ENROLLMENT_SECRET: params.bootstrapSecret },
+      bindings: {
+        BOOTSTRAP_ENROLLMENT_SECRET: params.bootstrapSecret,
+        ...(params.allowQaVaultReset === true ? { ALLOW_QA_VAULT_RESET: "true" } : {}),
+      },
       durableObjects: {
         VAULT_COORDINATOR: { className: "VaultCoordinator", useSQLite: true },
       },
@@ -208,6 +215,9 @@ async function startLocalBackendTarget(options: StartQaBackendOptions): Promise<
     outfile,
     host: options.localBindHost ?? "127.0.0.1",
     bootstrapSecret,
+    ...(options.localAllowQaVaultReset !== undefined
+      ? { allowQaVaultReset: options.localAllowQaVaultReset }
+      : {}),
   });
 
   try {
@@ -234,7 +244,6 @@ async function startLocalBackendTarget(options: StartQaBackendOptions): Promise<
 
 async function startStagingBackendTarget(options: StartQaBackendOptions): Promise<QaBackendTarget> {
   const env = options.env ?? process.env;
-  const cleanupHook = options.cleanupHook;
   const serverUrl = normalizeStagingServerUrl(options.stagingUrl ?? env.QA_STAGING_URL, {
     ...(options.allowInsecureLocalHttp !== undefined
       ? { allowInsecureLocalHttp: options.allowInsecureLocalHttp }
@@ -245,21 +254,12 @@ async function startStagingBackendTarget(options: StartQaBackendOptions): Promis
   if (options.verifyHealthOnStart !== false) {
     await verifyWorkerHealthEndpoint(serverUrl);
   }
-  let closed = false;
-  return {
-    target: "staging",
-    macosServerUrl: serverUrl,
-    linuxDockerServerUrl: serverUrl,
-    port: null,
-    bootstrapEnrollmentSecret: bootstrapSecret,
-    inspector: null,
-    checkHealth: () => verifyWorkerHealthEndpoint(serverUrl),
-    async close(): Promise<void> {
-      if (closed) return;
-      closed = true;
-      if (cleanupHook) await cleanupHook();
-    },
-  };
+  return createStagingBackendHandle({
+    serverUrl,
+    bootstrapSecret,
+    ...(options.initialVaultIds ? { initialVaultIds: options.initialVaultIds } : {}),
+    ...(options.cleanupHook ? { cleanupHook: options.cleanupHook } : {}),
+  });
 }
 
 export async function startQaBackendTarget(

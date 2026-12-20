@@ -8,6 +8,7 @@ import {
   enrollAndPairClusterPeers,
   generateSharedVaultMasterKeyBase64Url,
   inspectVaultWireChanges,
+  isLocalBackendTarget,
   listHostVaultFiles,
   mintVaultPairingCode,
   normalizeStagingServerUrl,
@@ -31,7 +32,7 @@ describe("Wave 4B — Multi-Vault Secret Isolation & Per-Device Selective Checko
     await ensureLinuxObsidianImage();
     cluster = await DualObsidianQaCluster.start({
       target,
-      enableFaultProxy: true,
+      enableFaultProxy: isLocalBackendTarget(target),
       vaultId: `vault-w4b-alpha-${randomUUID().slice(0, 10)}`,
     });
   });
@@ -44,7 +45,7 @@ describe("Wave 4B — Multi-Vault Secret Isolation & Per-Device Selective Checko
   });
 
   it("isolates vault-alpha and vault-beta credentials & ciphertext streams, switches vaults without re-pairing, and rejects cross-vault tokens", async () => {
-    if (!cluster?.faultProxy) throw new Error("Cluster with faultProxy failed to start");
+    if (!cluster) throw new Error("Cluster failed to start");
 
     await cluster.runSuite("wave-4b-multivault-isolation", async (activeCluster) => {
       const { macosPeer, linuxDockerPeer, backend } = activeCluster;
@@ -199,11 +200,10 @@ describe("Wave 4B — Multi-Vault Secret Isolation & Per-Device Selective Checko
   });
 
   it("enforces per-device selective checkout, prefix-boundary isolation, non-deletion of unselected files, boundary moves, and deferred widening", async () => {
-    if (!cluster?.faultProxy) throw new Error("Cluster with faultProxy failed to start");
+    if (!cluster) throw new Error("Cluster failed to start");
 
     await cluster.runSuite("wave-4b-selective-checkout", async (activeCluster) => {
       const { macosPeer, linuxDockerPeer, backend, faultProxy } = activeCluster;
-      if (!faultProxy) throw new Error("Missing faultProxy");
 
       const checkoutVaultId = `vault-w4b-checkout-${randomUUID().slice(0, 10)}`;
       const sharedVmk = generateSharedVaultMasterKeyBase64Url();
@@ -254,7 +254,7 @@ describe("Wave 4B — Multi-Vault Secret Isolation & Per-Device Selective Checko
         excludedPrefixes: ["Projects/Secret"],
       });
 
-      faultProxy.clearRecordedRequests();
+      faultProxy?.clearRecordedRequests();
       const linuxPairCode = await mintVaultPairingCode({
         serverUrl: backend.macosServerUrl,
         vaultId: checkoutVaultId,
@@ -282,12 +282,14 @@ describe("Wave 4B — Multi-Vault Secret Isolation & Per-Device Selective Checko
         false,
       );
 
-      const linuxBlobGets = faultProxy
-        .getRecordedRequests()
-        .filter(
-          (r) => r.peer === "linux-docker" && r.method === "GET" && r.path.includes("/blobs/"),
-        );
-      expect(linuxBlobGets).toHaveLength(1);
+      if (faultProxy) {
+        const linuxBlobGets = faultProxy
+          .getRecordedRequests()
+          .filter(
+            (r) => r.peer === "linux-docker" && r.method === "GET" && r.path.includes("/blobs/"),
+          );
+        expect(linuxBlobGets).toHaveLength(1);
+      }
 
       // 3. Edit Projects/Roadmap.md on Linux -> syncs to macOS while all unselected files stay 100% intact on macOS & server!
       const roadmapV2 = "# Roadmap v2 — edited on selective Linux peer\n";

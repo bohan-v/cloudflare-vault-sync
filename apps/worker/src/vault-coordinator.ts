@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { MIN_CLIENT_FORMAT_VERSION } from "@ocs/protocol";
+import { MIN_CLIENT_FORMAT_VERSION, WS_CLOSE_DEVICE_REVOKED } from "@ocs/protocol";
 import {
   authenticateDeviceRequest,
   handleCreatePairingCode,
@@ -11,6 +11,7 @@ import { enforceClientFormatVersion, handleUpdateFormatRequirement } from "./for
 import { handleListDeletedFiles, handleListFileRevisions } from "./history-routes.js";
 import { errorResponse, handleHealthRequest, jsonResponse } from "./http-response.js";
 import type { WorkerEnv } from "./index.js";
+import { handleQaVaultResetInCoordinator } from "./qa-reset-route.js";
 import { handleRunRetentionGc } from "./retention-gc.js";
 import { handleCommitRevision, handlePullChanges } from "./revision-store.js";
 import {
@@ -55,14 +56,28 @@ function safeDecodeSegment(raw: string): string | null {
 }
 
 export class VaultCoordinator extends DurableObject<WorkerEnv> {
+  private storageWiped = false;
+
   constructor(ctx: DurableObjectState, env: WorkerEnv) {
     super(ctx, env);
     if (typeof ctx.blockConcurrencyWhile === "function" && ctx.storage?.sql) {
       void ctx.blockConcurrencyWhile(async () => {
-        runVaultSchemaMigrations(this.ctx.storage.sql, (fn) =>
-          this.ctx.storage.transactionSync(fn),
-        );
+        this.runSchemaInit();
       });
+    }
+  }
+
+  private runSchemaInit(): void {
+    if (!this.ctx.storage?.sql) {
+      return;
+    }
+    runVaultSchemaMigrations(this.ctx.storage.sql, (fn) => this.ctx.storage.transactionSync(fn));
+    this.storageWiped = false;
+  }
+
+  private ensureSchemaReady(): void {
+    if (this.storageWiped) {
+      this.runSchemaInit();
     }
   }
 
@@ -151,6 +166,17 @@ export class VaultCoordinator extends DurableObject<WorkerEnv> {
     vaultId: string,
     subpath: string,
   ): Promise<Response> {
+    if (subpath === "/qa-reset") {
+      return handleQaVaultResetInCoordinator({
+        request,
+        ctx: this.ctx,
+        env: this.env,
+        onStorageWiped: () => {
+          this.storageWiped = true;
+        },
+      });
+    }
+    this.ensureSchemaReady();
     const deviceRes = this.dispatchDeviceSubroute(request, vaultId, subpath);
     if (deviceRes !== null) return deviceRes;
     const historyRes = this.dispatchHistorySubroute(request, vaultId, subpath);
@@ -189,10 +215,12 @@ export class VaultCoordinator extends DurableObject<WorkerEnv> {
           headers: { allow: "GET" },
         });
       }
+      this.ensureSchemaReady();
       return jsonResponse(this.readVaultStatus(), 200);
     }
     if (url.pathname === "/v1/internal/auth-device") {
       if (request.method !== "POST") return methodNotAllowed("POST", "/v1/internal/auth-device");
+      this.ensureSchemaReady();
       const auth = await authenticateDeviceRequest(request, this.ctx.storage.sql);
       if (!auth.ok) return auth.response;
       const fmt = enforceClientFormatVersion(request, this.ctx.storage.sql);
@@ -212,6 +240,10 @@ export class VaultCoordinator extends DurableObject<WorkerEnv> {
   }
 
   override webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {
+    if (this.storageWiped) {
+      handleHibernatedWsClose(ws, WS_CLOSE_DEVICE_REVOKED, "qa_vault_reset");
+      return;
+    }
     handleHibernatedWsMessage(this.ctx, ws, message);
   }
 

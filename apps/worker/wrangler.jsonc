@@ -26,6 +26,9 @@
   "env": {
     "staging": {
       "name": "obsidian-sync-worker-staging",
+      "vars": {
+        "ALLOW_QA_VAULT_RESET": "true"
+      },
       "durable_objects": {
         "bindings": [
           {

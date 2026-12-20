@@ -182,7 +182,12 @@ function connectUpstreamRawSocket(upstreamUrl: URL): net.Socket {
   const isTls = upstreamUrl.protocol === "https:";
   const port = upstreamUrl.port ? Number(upstreamUrl.port) : isTls ? 443 : 80;
   return isTls
-    ? tls.connect({ host: upstreamUrl.hostname, port, servername: upstreamUrl.hostname })
+    ? tls.connect({
+        host: upstreamUrl.hostname,
+        port,
+        servername: upstreamUrl.hostname,
+        ALPNProtocols: ["http/1.1"],
+      })
     : net.connect({ host: upstreamUrl.hostname, port });
 }
 

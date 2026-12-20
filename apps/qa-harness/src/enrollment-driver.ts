@@ -12,6 +12,7 @@ import { type QaBackendTarget, QaStagingConfigError } from "./backend-target.js"
 import { SYNC_PLUGIN_ID } from "./cdp-sync-actions.js";
 import type { LinuxDockerObsidianPeer } from "./linux-docker-peer.js";
 import type { ObsidianPeerHandle, PeerDiagnosticsSnapshot } from "./peer-types.js";
+import { registerStagingVault } from "./staging-cleanup.js";
 
 export interface MintVaultPairingCodeOptions {
   readonly serverUrl: string;
@@ -72,6 +73,7 @@ export function generateSharedVaultMasterKeyBase64Url(): string {
 export async function mintVaultPairingCode(
   options: MintVaultPairingCodeOptions,
 ): Promise<CreatePairingCodeResponse> {
+  registerStagingVault(options.serverUrl, options.vaultId);
   return createPairingCode({
     serverUrl: options.serverUrl,
     vaultId: options.vaultId,
@@ -220,6 +222,7 @@ export async function enrollAndPairClusterPeers(
   const bootstrapSecret = resolveBootstrapEnrollmentSecret(options.backend, options.env);
   const initialMacDiag = await options.macosPeer.getDiagnostics();
   const vaultId = options.vaultId?.trim() || initialMacDiag.vaultId;
+  registerStagingVault(options.backend, vaultId);
 
   if (options.vaultId !== undefined) {
     await Promise.all([

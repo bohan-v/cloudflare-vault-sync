@@ -68,6 +68,13 @@ function buildHighEntropyBinaryBytes(sizeBytes = 65_537): Uint8Array<ArrayBuffer
 
 describe("Wave 2B — Binary & Large Attachments, Deduplication, Zero-Knowledge Audit & Tamper Rejection", () => {
   let cluster: DualObsidianQaCluster | null = null;
+  let zkSeeded: {
+    readonly zkVaultId: string;
+    readonly bootstrapSecret: string;
+    readonly sharedVmk: string;
+    readonly sentinels: readonly string[];
+    readonly macDeviceToken: string;
+  } | null = null;
 
   beforeAll(async () => {
     const target = resolveQaTarget(process.env.QA_TARGET);
@@ -175,85 +182,107 @@ describe("Wave 2B — Binary & Large Attachments, Deduplication, Zero-Knowledge 
     });
   });
 
-  it("verifies zero plaintext leaks in R2 & /changes wire payloads and rejects 1-byte tampered R2 ciphertext before writing to disk", async () => {
+  async function ensureZkSentinelVaultSeeded(activeCluster: DualObsidianQaCluster) {
+    if (zkSeeded !== null) return zkSeeded;
+    const { macosPeer, linuxDockerPeer, backend } = activeCluster;
+    const zkVaultId = `vault-w2b-zk-${randomUUID().slice(0, 12)}`;
+    const bootstrapSecret = resolveBootstrapEnrollmentSecret(backend);
+    const sharedVmk = generateSharedVaultMasterKeyBase64Url();
+
+    await Promise.all([
+      macosPeer.updateSettings({ vaultId: zkVaultId }),
+      linuxDockerPeer.updateSettings({ vaultId: zkVaultId }),
+    ]);
+    await Promise.all([
+      clearHostVaultUserFiles(macosPeer.vaultDir),
+      clearHostVaultUserFiles(linuxDockerPeer.vaultDir),
+    ]);
+
+    const macCode = await mintVaultPairingCode({
+      serverUrl: backend.macosServerUrl,
+      vaultId: zkVaultId,
+      authToken: bootstrapSecret,
+    });
+    await macosPeer.pairDevice({
+      pairingCode: macCode.pairingCode,
+      vaultMasterKeyBase64Url: sharedVmk,
+    });
+
+    const secretFolder = "TOP_SECRET_FOLDER_7742";
+    const secretTitle = "TOP_SECRET_TITLE_9941";
+    const secretBody = "TOP_SECRET_BODY_8821 — zero-knowledge sentinel body payload";
+    const sentinels = [secretFolder, secretTitle, "TOP_SECRET_BODY_8821", secretBody];
+
+    await macosPeer.vaultCreateModify(
+      `${secretFolder}/${secretTitle}.md`,
+      `# ${secretTitle}\n\n${secretBody}\n`,
+    );
+    const macPush = await macosPeer.syncNow();
+    expect(macPush.syncState).toBe("idle");
+    expect(macPush.trackedFileCount).toBe(1);
+
+    const macDeviceToken = await readQaPeerSecret(macosPeer, "ocs-device-token", zkVaultId);
+    expect(macDeviceToken).toMatch(/^ocs_dev_/);
+    zkSeeded = {
+      zkVaultId,
+      bootstrapSecret,
+      sharedVmk,
+      sentinels,
+      macDeviceToken: macDeviceToken ?? "",
+    };
+    return zkSeeded;
+  }
+
+  it("verifies zero plaintext leaks in /changes wire payloads", async () => {
     if (!cluster) throw new Error("Cluster failed to start");
 
-    await cluster.runSuite("wave-2b-zk-audit-and-tamper", async (activeCluster) => {
-      const { macosPeer, linuxDockerPeer, backend } = activeCluster;
-      const zkVaultId = `vault-w2b-zk-${randomUUID().slice(0, 12)}`;
-      const bootstrapSecret = resolveBootstrapEnrollmentSecret(backend);
-      const sharedVmk = generateSharedVaultMasterKeyBase64Url();
-
-      // Switch both peers to fresh isolated zkVaultId (tears down prior WS sessions) & clean local files
-      await Promise.all([
-        macosPeer.updateSettings({ vaultId: zkVaultId }),
-        linuxDockerPeer.updateSettings({ vaultId: zkVaultId }),
-      ]);
-      await Promise.all([
-        clearHostVaultUserFiles(macosPeer.vaultDir),
-        clearHostVaultUserFiles(linuxDockerPeer.vaultDir),
-      ]);
-
-      // Pair ONLY macOS peer first so we can inspect & tamper R2 before Linux pulls!
-      const macCode = await mintVaultPairingCode({
-        serverUrl: backend.macosServerUrl,
-        vaultId: zkVaultId,
-        authToken: bootstrapSecret,
-      });
-      await macosPeer.pairDevice({
-        pairingCode: macCode.pairingCode,
-        vaultMasterKeyBase64Url: sharedVmk,
-      });
-
-      const secretFolder = "TOP_SECRET_FOLDER_7742";
-      const secretTitle = "TOP_SECRET_TITLE_9941";
-      const secretBody = "TOP_SECRET_BODY_8821 — zero-knowledge sentinel body payload";
-      const sentinels = [secretFolder, secretTitle, "TOP_SECRET_BODY_8821", secretBody];
-
-      await macosPeer.vaultCreateModify(
-        `${secretFolder}/${secretTitle}.md`,
-        `# ${secretTitle}\n\n${secretBody}\n`,
-      );
-      const macPush = await macosPeer.syncNow();
-      expect(macPush.syncState).toBe("idle");
-      expect(macPush.trackedFileCount).toBe(1);
-
-      const macDeviceToken = await readQaPeerSecret(macosPeer, "ocs-device-token");
-      expect(macDeviceToken).toMatch(/^ocs_dev_/);
-
-      // 1. Wire-level zero-knowledge audit on /v1/vaults/:vaultId/changes (local & staging)
+    await cluster.runSuite("wave-2b-zk-wire-audit", async (activeCluster) => {
+      const seeded = await ensureZkSentinelVaultSeeded(activeCluster);
       const wireChanges = await inspectVaultWireChanges({
-        serverUrl: backend.macosServerUrl,
-        vaultId: zkVaultId,
-        deviceToken: macDeviceToken ?? "",
+        serverUrl: activeCluster.backend.macosServerUrl,
+        vaultId: seeded.zkVaultId,
+        deviceToken: seeded.macDeviceToken,
       });
       expect(wireChanges.changes).toHaveLength(1);
-      assertZeroPlaintextLeaksInWireChanges(wireChanges, sentinels);
-
-      // 2. Local R2 raw storage zero-knowledge audit + 1-byte ciphertext tamper rejection
-      if (backend.inspector) {
-        const storedBlobs = await backend.inspector.listVaultBlobs(zkVaultId);
-        expect(storedBlobs).toHaveLength(1);
-        assertZeroPlaintextLeaksInR2Blobs(storedBlobs, sentinels);
-
-        const targetBlob = storedBlobs[0]!;
-        await backend.inspector.corruptSingleByteInVaultBlob(zkVaultId, targetBlob.blobId);
-
-        const linuxCode = await mintVaultPairingCode({
-          serverUrl: backend.macosServerUrl,
-          vaultId: zkVaultId,
-          authToken: bootstrapSecret,
-        });
-        const linuxTamperDiag = await linuxDockerPeer.pairDevice({
-          pairingCode: linuxCode.pairingCode,
-          vaultMasterKeyBase64Url: sharedVmk,
-        });
-
-        expect(linuxTamperDiag.syncState).toBe("error");
-        expect(linuxTamperDiag.lastError).toMatch(/integrity mismatch|decrypt/i);
-        expect(linuxTamperDiag.trackedFileCount).toBe(0);
-        expect(await listHostVaultFiles(linuxDockerPeer.vaultDir)).toEqual([]);
-      }
+      assertZeroPlaintextLeaksInWireChanges(wireChanges, seeded.sentinels);
     });
   });
+
+  describe.skipIf(resolveQaTarget(process.env.QA_TARGET) === "staging")(
+    "local Miniflare R2 storage inspection & ciphertext tamper rejection",
+    () => {
+      it("verifies zero plaintext leaks in raw R2 objects and rejects 1-byte tampered ciphertext before writing to disk", async () => {
+        if (!cluster) throw new Error("Cluster failed to start");
+
+        await cluster.runSuite("wave-2b-r2-tamper-rejection", async (activeCluster) => {
+          const { linuxDockerPeer, backend } = activeCluster;
+          if (!backend.inspector) throw new Error("Expected LocalBackendInspector on local target");
+          const seeded = await ensureZkSentinelVaultSeeded(activeCluster);
+
+          const storedBlobs = await backend.inspector.listVaultBlobs(seeded.zkVaultId);
+          expect(storedBlobs).toHaveLength(1);
+          assertZeroPlaintextLeaksInR2Blobs(storedBlobs, seeded.sentinels);
+
+          const targetBlob = storedBlobs[0];
+          if (!targetBlob) throw new Error("Missing stored blob");
+          await backend.inspector.corruptSingleByteInVaultBlob(seeded.zkVaultId, targetBlob.blobId);
+
+          const linuxCode = await mintVaultPairingCode({
+            serverUrl: backend.macosServerUrl,
+            vaultId: seeded.zkVaultId,
+            authToken: seeded.bootstrapSecret,
+          });
+          const linuxTamperDiag = await linuxDockerPeer.pairDevice({
+            pairingCode: linuxCode.pairingCode,
+            vaultMasterKeyBase64Url: seeded.sharedVmk,
+          });
+
+          expect(linuxTamperDiag.syncState).toBe("error");
+          expect(linuxTamperDiag.lastError).toMatch(/integrity mismatch|decrypt/i);
+          expect(linuxTamperDiag.trackedFileCount).toBe(0);
+          expect(await listHostVaultFiles(linuxDockerPeer.vaultDir)).toEqual([]);
+        });
+      });
+    },
+  );
 });

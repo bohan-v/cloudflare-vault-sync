@@ -42,10 +42,14 @@ Enforced on every production source file (`packages/*/src/**`, `apps/*/src/**`):
 - `just typecheck` — Typecheck all workspace `src/` and `test/` projects
 - `just structure` — Run AST structural, complexity, and ring-boundary checks
 - `just build` — Compile packages, CJS plugin `dist/main.js`, and Worker bundle
+- `just package-plugin` — Build and verify `dist/release/obsidian-cloud-sync/` + `obsidian-cloud-sync-<version>.zip`
+- `just package-worker` — Build and verify `dist/release/worker/` + `obsidian-sync-worker-<version>.zip`
 - `just test` — Run all Vitest suites
 - `just validate-pr` — Full gate: `fmt-check`, `lint`, `typecheck`, `structure`, `build`, `test`
 - `just qa-local` — Build and run Dual-Obsidian macOS + Linux Docker E2E suite against local Miniflare Worker/DO/R2
 - `just qa-staging` — Build and run Dual-Obsidian E2E suite against `QA_STAGING_URL`
+- `just qa-release-gate` — Run full automated release gate (`validate-pr`, `package-plugin`, `package-worker`, Dual-Obsidian E2E, post-run hygiene audit, and `dist/release/qa-release-gate-report.{json,md}`)
+- `just qa-staging-gate` — Run full automated release gate strictly against `QA_TARGET=staging` (failing fast if `QA_STAGING_URL` or `QA_BOOTSTRAP_ENROLLMENT_SECRET` is missing)
 
 ## 6. Definition of Done
 

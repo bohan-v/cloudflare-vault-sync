@@ -38,3 +38,9 @@ qa-local: build
 
 qa-staging: build
   QA_TARGET=staging ./node_modules/.bin/vitest run --config apps/qa-harness/vitest.e2e.config.ts
+
+qa-release-gate:
+  node apps/qa-harness/scripts/run-release-gate.mjs
+
+qa-staging-gate:
+  QA_TARGET=staging node apps/qa-harness/scripts/run-release-gate.mjs --require-staging

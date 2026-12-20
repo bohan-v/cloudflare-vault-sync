@@ -147,6 +147,25 @@ export type {
 } from "./peer-types.js";
 export { isProcessAlive } from "./process-exec.js";
 export {
+  type E2eSuiteSummary,
+  type EvaluateReleaseGateInput,
+  evaluateReleaseGateReport,
+  formatReleaseGateMarkdown,
+  type HygieneAuditResult,
+  type LeftoverQaProcess,
+  parseLeftoverQaDockerContainers,
+  parseLeftoverQaObsidianProcesses,
+  parseVitestJsonReport,
+  type QaReleaseGateReport,
+  type ReleaseGateStageId,
+  type ReleaseGateStageResult,
+  type ReleaseGateStageStatus,
+  type UmbrellaReleaseGateEntry,
+  type UmbrellaReleaseGateStatus,
+  type VitestJsonReportSummary,
+  writeReleaseGateReports,
+} from "./release-gate-report.js";
+export {
   type AssertSafeQaPathOptions,
   type AuditMacosOpenFilesOptions,
   assertPathDisjointFromPersonalPaths,
@@ -164,6 +183,22 @@ export {
   type SafetyFenceContext,
   SafetyFenceViolationError,
 } from "./safety-fence.js";
+export {
+  attachStagingCleanupTracker,
+  type CreateStagingCleanupTrackerOptions,
+  createStagingCleanupTracker,
+  getAttachedStagingCleanupTracker,
+  isLocalBackendTarget,
+  isStagingBackendTarget,
+  type QaVaultResetResult,
+  type ResetStagingQaVaultOptions,
+  type ResolveReleaseGateTargetOptions,
+  registerStagingVault,
+  resetStagingQaVault,
+  resolveReleaseGateTarget,
+  type StagingVaultCleanupTracker,
+  validateStagingGateCredentials,
+} from "./staging-cleanup.js";
 export {
   clearHostVaultUserFiles,
   doesHostVaultFileExist,

@@ -11,6 +11,7 @@ import wranglerRaw from "../wrangler.jsonc?raw";
 
 interface WranglerEnvironmentConfig {
   readonly name?: string;
+  readonly vars?: Readonly<Record<string, string>>;
   readonly durable_objects?: {
     readonly bindings?: ReadonlyArray<{
       readonly name: string;
@@ -110,6 +111,17 @@ describe("@ocs/worker unit tests", () => {
     expect(missingRes.status).toBe(404);
     expect(parseErrorEnvelope(await missingRes.json()).error.code).toBe("not_found");
 
+    const prodQaResetRes = await worker.fetch(
+      new Request("https://sync.example/v1/vaults/vault-1/qa-reset", {
+        method: "DELETE",
+        headers: { authorization: "Bearer some-secret" },
+      }),
+      fakeEnv,
+      fakeCtx,
+    );
+    expect(prodQaResetRes.status).toBe(404);
+    expect(parseErrorEnvelope(await prodQaResetRes.json()).error.code).toBe("not_found");
+
     const badJsonRes = await worker.fetch(
       new Request("https://sync.example/v1/handshake", {
         method: "POST",
@@ -194,9 +206,11 @@ describe("@ocs/worker unit tests", () => {
       binding: "BLOBS",
       bucket_name: "obsidian-sync-blobs",
     });
+    expect(config.vars?.ALLOW_QA_VAULT_RESET).toBeUndefined();
 
     const staging = config.env?.staging;
     expect(staging?.name).toBe("obsidian-sync-worker-staging");
+    expect(staging?.vars?.ALLOW_QA_VAULT_RESET).toBe("true");
     expect(staging?.durable_objects?.bindings).toContainEqual({
       name: "VAULT_COORDINATOR",
       class_name: "VaultCoordinator",

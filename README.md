@@ -13,6 +13,7 @@ Zero-knowledge, end-to-end encrypted (`AES-256-GCM` + `HKDF-SHA256` + `Argon2id`
 
 - [**Self-Hosting, `$0/mo` Sizing & Operations Guide**](docs/self-hosting-and-ops.md) — 5-minute Cloudflare Worker/DO/R2 setup, device pairing & revocation, Free-Tier cost breakdown, `"OCSBAK01"` offline backups, and retention GC.
 - [**Compatibility, Migrations & Rolling-Upgrade Policy**](docs/compatibility-and-upgrades.md) — Independent protocol/format/schema version axes, `vN` ↔ `vN-1` rolling upgrades, `SafePauseUpgradeRequired` circuit breaker, and safe rollback boundaries.
+- [**Manual Mobile Pre-Release Validation Checklist**](docs/qa-mobile-checklist.md) — 10–15 minute iOS & Android Keychain, camera/PDF, Airplane-mode conflict, selective checkout, and force-close validation runbook for stable releases.
 
 ## Installing the Plugin & Self-Hosted Worker
 
@@ -66,3 +67,5 @@ just validate-pr
 - `just package-worker` — Build and verify `dist/release/worker/` + `obsidian-sync-worker-<version>.zip`
 - `just qa-local` — Run Dual-Obsidian macOS + Linux Docker E2E suite against local Miniflare Worker/DO/R2
 - `just qa-staging` — Run Dual-Obsidian E2E suite against isolated `QA_STAGING_URL`
+- `just qa-release-gate` — Run full release gate (`validate-pr`, `package-plugin`, `package-worker`, Dual-Obsidian E2E, hygiene audit, and `dist/release/qa-release-gate-report.{json,md}`)
+- `just qa-staging-gate` — Run full release gate strictly against `QA_TARGET=staging` (requires `QA_STAGING_URL` + `QA_BOOTSTRAP_ENROLLMENT_SECRET`)
