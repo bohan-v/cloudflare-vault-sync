@@ -52,6 +52,7 @@ export type BoundPeerBridgeMethods = Pick<
   | "pairDevice"
   | "syncNow"
   | "updateSettings"
+  | "updateSelectiveCheckout"
   | "waitForDiagnostics"
   | "configureBulkDeleteThreshold"
   | "approvePendingBulkDelete"
@@ -76,6 +77,7 @@ export function bindPeerBridgeMethods(bridge: ObsidianCdpBridge): BoundPeerBridg
     pairDevice: (opts) => bridge.pairDevice(opts),
     syncNow: () => bridge.syncNow(),
     updateSettings: (patch) => bridge.updateSettings(patch),
+    updateSelectiveCheckout: (policy, opts) => bridge.updateSelectiveCheckout(policy, opts),
     waitForDiagnostics: (predicate, opts) => bridge.waitForDiagnostics(predicate, opts),
     configureBulkDeleteThreshold: (threshold) => bridge.configureBulkDeleteThreshold(threshold),
     approvePendingBulkDelete: () => bridge.approvePendingBulkDelete(),

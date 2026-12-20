@@ -7,6 +7,11 @@ import {
 } from "./crypto/aead.js";
 import { decodeBase64Url, encodeBase64Url, utf8Decode, utf8Encode } from "./crypto/bytes.js";
 import { SHA256_HEX_RE } from "./crypto/hash.js";
+import {
+  cloneSyncStateSnapshot,
+  createEmptySyncStateSnapshot,
+  migrateSyncStateSnapshot,
+} from "./migrations/state-migrations.js";
 import { validateVaultPath } from "./path-policy.js";
 import type { Clock, SyncStateSnapshot, SyncStateStore } from "./ports.js";
 
@@ -125,44 +130,14 @@ export async function decryptRevisionMetadata(
 }
 
 export class InMemorySyncStateStore implements SyncStateStore {
-  private snapshot: SyncStateSnapshot = {
-    lastSyncedSeq: 0,
-    filesByPath: {},
-    fileRevsById: {},
-    pendingRemoteRecords: {},
-    pendingJournalEntries: [],
-    preservedConflictCount: 0,
-    recentConflicts: [],
-  };
+  private snapshot: SyncStateSnapshot = createEmptySyncStateSnapshot();
 
   async load(): Promise<SyncStateSnapshot> {
-    return {
-      ...(this.snapshot.vaultId !== undefined ? { vaultId: this.snapshot.vaultId } : {}),
-      lastSyncedSeq: this.snapshot.lastSyncedSeq,
-      filesByPath: { ...this.snapshot.filesByPath },
-      fileRevsById: { ...this.snapshot.fileRevsById },
-      pendingRemoteRecords: { ...(this.snapshot.pendingRemoteRecords ?? {}) },
-      pendingJournalEntries: (this.snapshot.pendingJournalEntries ?? []).map((e) => ({ ...e })),
-      preservedConflictCount: this.snapshot.preservedConflictCount ?? 0,
-      recentConflicts: (this.snapshot.recentConflicts ?? []).map((c) => ({ ...c })),
-      pausedInboundDeleteIds: [...(this.snapshot.pausedInboundDeleteIds ?? [])],
-      outboundBulkDeletePaused: this.snapshot.outboundBulkDeletePaused ?? false,
-    };
+    return migrateSyncStateSnapshot(this.snapshot);
   }
 
   async save(snapshot: SyncStateSnapshot): Promise<void> {
-    this.snapshot = {
-      ...(snapshot.vaultId !== undefined ? { vaultId: snapshot.vaultId } : {}),
-      lastSyncedSeq: snapshot.lastSyncedSeq,
-      filesByPath: { ...snapshot.filesByPath },
-      fileRevsById: { ...snapshot.fileRevsById },
-      pendingRemoteRecords: { ...(snapshot.pendingRemoteRecords ?? {}) },
-      pendingJournalEntries: (snapshot.pendingJournalEntries ?? []).map((e) => ({ ...e })),
-      preservedConflictCount: snapshot.preservedConflictCount ?? 0,
-      recentConflicts: (snapshot.recentConflicts ?? []).map((c) => ({ ...c })),
-      pausedInboundDeleteIds: [...(snapshot.pausedInboundDeleteIds ?? [])],
-      outboundBulkDeletePaused: snapshot.outboundBulkDeletePaused ?? false,
-    };
+    this.snapshot = cloneSyncStateSnapshot(snapshot);
   }
 }
 

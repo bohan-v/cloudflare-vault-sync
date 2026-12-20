@@ -4,13 +4,15 @@ export const DEFAULT_RETRY_BASE_DELAY_MS = 1_000 as const;
 export const DEFAULT_RETRY_MAX_DELAY_MS = 60_000 as const;
 export const DEFAULT_RETRY_JITTER_RATIO = 0.2 as const;
 
-export type FailureCategory = "offline" | "rate_limited" | "server_error" | "revoked" | "fatal";
+export type FailureCategory =
+  "offline" | "rate_limited" | "server_error" | "revoked" | "upgrade_required" | "fatal";
 
 export interface ClassifiedSyncError {
   readonly category: FailureCategory;
   readonly retryable: boolean;
   readonly isOffline: boolean;
   readonly status?: number;
+  readonly requiredClientFormatVersion?: number;
   readonly message: string;
 }
 
@@ -55,7 +57,7 @@ function looksLikeNetworkFailure(error: unknown): boolean {
   return NETWORK_ERROR_PATTERNS.some((re) => re.test(error.message));
 }
 
-function classifyApiError(error: SyncApiError): ClassifiedSyncError {
+function classifyNonRetryableAuthOrFormat(error: SyncApiError): ClassifiedSyncError | null {
   const statusPatch = error.status !== undefined ? { status: error.status } : {};
   if (error.isRevoked) {
     return {
@@ -66,6 +68,25 @@ function classifyApiError(error: SyncApiError): ClassifiedSyncError {
       ...statusPatch,
     };
   }
+  if (error.isUpgradeRequired) {
+    return {
+      category: "upgrade_required",
+      retryable: false,
+      isOffline: false,
+      message: error.message,
+      ...statusPatch,
+      ...(error.minClientFormatVersion !== undefined
+        ? { requiredClientFormatVersion: error.minClientFormatVersion }
+        : {}),
+    };
+  }
+  return null;
+}
+
+function classifyApiError(error: SyncApiError): ClassifiedSyncError {
+  const special = classifyNonRetryableAuthOrFormat(error);
+  if (special !== null) return special;
+  const statusPatch = error.status !== undefined ? { status: error.status } : {};
   if (error.status === undefined && error.retryable) {
     return { category: "offline", retryable: true, isOffline: true, message: error.message };
   }

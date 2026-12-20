@@ -1,4 +1,9 @@
 import type { WireRevisionRecord } from "@ocs/protocol";
+import { applyUnselectedInboundUpsert } from "./checkout/checkout-reconciler.js";
+import {
+  isPathSelectedByPolicy,
+  type SelectiveCheckoutPolicy,
+} from "./checkout/selective-checkout.js";
 import type { PreservedConflictRecord } from "./conflict/conflict-namer.js";
 import {
   applyOrResolveRemoteDelete,
@@ -7,6 +12,14 @@ import {
   type MutableConflictPullState,
 } from "./conflict/conflict-resolver.js";
 import type { VaultSubkeys } from "./crypto/keys.js";
+import {
+  executeSnapshotPurgeAndPausePass,
+  fetchCollapsedRemoteHeads,
+} from "./migrations/compaction-reconciler.js";
+import {
+  migrateSyncStateSnapshot,
+  SYNC_STATE_SCHEMA_VERSION,
+} from "./migrations/state-migrations.js";
 import type {
   Clock,
   HttpTransport,
@@ -19,17 +32,10 @@ import {
   type EchoGuard,
   type RevisionMetadataEnvelope,
 } from "./revision-metadata.js";
-import {
-  type BulkDeletePauseInfo,
-  type BulkDeleteThreshold,
-  DEFAULT_BULK_DELETE_THRESHOLD,
-  evaluateBulkDeleteGuard,
-} from "./safety/bulk-delete-guard.js";
-import { pullChanges } from "./sync-api-client.js";
+import type { BulkDeletePauseInfo, BulkDeleteThreshold } from "./safety/bulk-delete-guard.js";
 import {
   findTrackedByFileId,
   mapLocalRawPathsByNfc,
-  readDiskSha256ForNfcPath,
   type SyncConflict,
 } from "./sync-pull-inspection.js";
 
@@ -40,6 +46,7 @@ export interface PullExecutionContext {
   readonly vaultId: string;
   readonly deviceToken: string;
   readonly deviceId?: string;
+  readonly clientFormatVersion?: number;
   readonly subkeys: VaultSubkeys;
   readonly vaultStorage: VaultStorage;
   readonly stateStore: SyncStateStore;
@@ -47,6 +54,7 @@ export interface PullExecutionContext {
   readonly clock?: Clock;
   readonly bulkDeleteThreshold?: BulkDeleteThreshold;
   readonly approveInboundBulkDelete?: boolean;
+  readonly selectiveCheckout?: SelectiveCheckoutPolicy;
   readonly transport?: HttpTransport;
   readonly signal?: AbortSignal;
   readonly customConfigDir?: string;
@@ -66,6 +74,7 @@ interface MutablePullState extends MutableConflictPullState {
   readonly vaultId: string;
   lastSyncedSeq: number;
   pendingRemoteRecords: Record<string, WireRevisionRecord>;
+  deferredRemoteRecords: Record<string, WireRevisionRecord>;
   pausedInboundDeleteIds: Set<string>;
   readonly outboundBulkDeletePaused: boolean;
 }
@@ -77,50 +86,19 @@ interface DecryptedInboundRecord {
 
 function toSnapshot(s: MutablePullState): SyncStateSnapshot {
   return {
+    stateSchemaVersion: SYNC_STATE_SCHEMA_VERSION,
     vaultId: s.vaultId,
     lastSyncedSeq: s.lastSyncedSeq,
     filesByPath: { ...s.filesByPath },
     fileRevsById: { ...s.fileRevsById },
     pendingRemoteRecords: { ...s.pendingRemoteRecords },
+    deferredRemoteRecords: { ...s.deferredRemoteRecords },
     pendingJournalEntries: s.pendingJournalEntries.map((e) => ({ ...e })),
     preservedConflictCount: s.preservedConflictCount,
     recentConflicts: s.recentConflicts.map((c) => ({ ...c })),
     pausedInboundDeleteIds: [...s.pausedInboundDeleteIds],
     outboundBulkDeletePaused: s.outboundBulkDeletePaused,
   };
-}
-
-async function fetchCollapsedRemoteHeads(
-  ctx: PullExecutionContext,
-  state: MutablePullState,
-): Promise<{ readonly records: WireRevisionRecord[]; readonly headVaultSeq: number }> {
-  const latestByFile = new Map<string, WireRevisionRecord>();
-  for (const pending of Object.values(state.pendingRemoteRecords)) {
-    if ((state.fileRevsById[pending.fileId] ?? 0) < pending.fileRev) {
-      latestByFile.set(pending.fileId, pending);
-    }
-  }
-  let cursor = state.lastSyncedSeq;
-  let headVaultSeq = cursor;
-  while (true) {
-    const page = await pullChanges({
-      serverUrl: ctx.serverUrl,
-      vaultId: ctx.vaultId,
-      deviceToken: ctx.deviceToken,
-      since: cursor,
-      ...(ctx.transport ? { transport: ctx.transport } : {}),
-      ...(ctx.signal ? { signal: ctx.signal } : {}),
-    });
-    headVaultSeq = Math.max(headVaultSeq, page.vaultSeq);
-    for (const rec of page.changes) {
-      cursor = Math.max(cursor, rec.vaultSeq);
-      const prev = latestByFile.get(rec.fileId);
-      if (!prev || rec.fileRev >= prev.fileRev) latestByFile.set(rec.fileId, rec);
-    }
-    if (!page.hasMore || page.changes.length === 0) break;
-  }
-  const records = [...latestByFile.values()].sort((a, b) => a.vaultSeq - b.vaultSeq);
-  return { records, headVaultSeq: Math.max(headVaultSeq, cursor) };
 }
 
 async function decryptApplicableRecords(
@@ -130,7 +108,11 @@ async function decryptApplicableRecords(
 ): Promise<DecryptedInboundRecord[]> {
   const out: DecryptedInboundRecord[] = [];
   for (const record of records) {
-    if ((state.fileRevsById[record.fileId] ?? 0) >= record.fileRev) {
+    const alreadyAtRev = (state.fileRevsById[record.fileId] ?? 0) >= record.fileRev;
+    const isDeferredUnmaterialized =
+      state.deferredRemoteRecords[record.fileId] !== undefined &&
+      findTrackedByFileId(state.filesByPath, record.fileId) === undefined;
+    if (alreadyAtRev && !isDeferredUnmaterialized) {
       delete state.pendingRemoteRecords[record.fileId];
       continue;
     }
@@ -142,58 +124,12 @@ async function decryptApplicableRecords(
     if (meta.deleted !== (record.op === "delete")) {
       throw new Error("RevisionMetadataEnvelope deleted flag contradicts wire op");
     }
+    if (alreadyAtRev && !isPathSelectedByPolicy(meta.normalizedPath, ctx.selectiveCheckout)) {
+      continue;
+    }
     out.push({ record, meta });
   }
   return out;
-}
-
-async function collectDestructiveInboundDeletes(
-  ctx: PullExecutionContext,
-  state: MutablePullState,
-  decrypted: readonly DecryptedInboundRecord[],
-  rawByNfc: ReadonlyMap<string, string>,
-): Promise<{
-  readonly pausedFileIds: Set<string>;
-  readonly pauseInfo: BulkDeletePauseInfo | null;
-}> {
-  const trackedCount = Object.keys(state.filesByPath).length;
-  const candidatePaths: string[] = [];
-  const candidateFileIds = new Set<string>();
-
-  for (const { record } of decrypted) {
-    if (record.op !== "delete") continue;
-    const existing = findTrackedByFileId(state.filesByPath, record.fileId);
-    if (!existing) continue;
-    const disk = await readDiskSha256ForNfcPath(ctx.vaultStorage, existing.path, rawByNfc);
-    if (disk.exists && disk.sha256 === existing.plainSha256) {
-      candidatePaths.push(existing.path);
-      candidateFileIds.add(record.fileId);
-    }
-  }
-
-  if (ctx.approveInboundBulkDelete === true || candidateFileIds.size === 0) {
-    state.pausedInboundDeleteIds = new Set<string>();
-    return { pausedFileIds: new Set<string>(), pauseInfo: null };
-  }
-  const hasPriorPause = [...candidateFileIds].some((id) => state.pausedInboundDeleteIds.has(id));
-  const triggered = evaluateBulkDeleteGuard({
-    direction: "inbound",
-    candidatePaths,
-    trackedCount,
-    threshold: ctx.bulkDeleteThreshold ?? DEFAULT_BULK_DELETE_THRESHOLD,
-    approved: false,
-  });
-  if (triggered === null && !hasPriorPause) {
-    state.pausedInboundDeleteIds = new Set<string>();
-    return { pausedFileIds: new Set<string>(), pauseInfo: null };
-  }
-  state.pausedInboundDeleteIds = candidateFileIds;
-  const pauseInfo: BulkDeletePauseInfo = triggered ?? {
-    direction: "inbound",
-    count: candidatePaths.length,
-    samplePaths: [...candidatePaths].sort().slice(0, 10),
-  };
-  return { pausedFileIds: candidateFileIds, pauseInfo };
 }
 
 async function dispatchInboundRecord(
@@ -205,53 +141,72 @@ async function dispatchInboundRecord(
 ): Promise<InboundResolveOutcome> {
   const existing = findTrackedByFileId(state.filesByPath, item.record.fileId);
   const inboundCtx = { ...ctx, clock };
-  return item.record.op === "delete"
-    ? applyOrResolveRemoteDelete({
-        ctx: inboundCtx,
-        state,
-        record: item.record,
-        existing,
-        rawByNfc,
-      })
-    : applyOrResolveRemoteUpsert({
-        ctx: inboundCtx,
-        state,
-        record: item.record,
-        meta: item.meta,
-        existing,
-        rawByNfc,
-      });
+  if (item.record.op === "delete") {
+    delete state.deferredRemoteRecords[item.record.fileId];
+    return applyOrResolveRemoteDelete({
+      ctx: inboundCtx,
+      state,
+      record: item.record,
+      existing,
+      rawByNfc,
+    });
+  }
+  if (!isPathSelectedByPolicy(item.meta.normalizedPath, ctx.selectiveCheckout)) {
+    return applyUnselectedInboundUpsert({
+      ctx: inboundCtx,
+      state,
+      record: item.record,
+      meta: item.meta,
+      existing,
+      rawByNfc,
+    });
+  }
+  const outcome = await applyOrResolveRemoteUpsert({
+    ctx: inboundCtx,
+    state,
+    record: item.record,
+    meta: item.meta,
+    existing,
+    rawByNfc,
+  });
+  if (outcome.kind !== "blocking_conflict") {
+    delete state.deferredRemoteRecords[item.record.fileId];
+  }
+  return outcome;
 }
 
 function initMutablePullState(vaultId: string, loaded: SyncStateSnapshot): MutablePullState {
+  const migrated = migrateSyncStateSnapshot(loaded, vaultId);
   return {
     vaultId,
-    lastSyncedSeq: loaded.lastSyncedSeq,
-    filesByPath: { ...loaded.filesByPath },
-    fileRevsById: { ...loaded.fileRevsById },
-    pendingRemoteRecords: { ...(loaded.pendingRemoteRecords ?? {}) },
-    pendingJournalEntries: (loaded.pendingJournalEntries ?? []).map((e) => ({ ...e })),
-    preservedConflictCount: loaded.preservedConflictCount ?? 0,
-    recentConflicts: (loaded.recentConflicts ?? []).map((c) => ({ ...c })),
-    pausedInboundDeleteIds: new Set<string>(loaded.pausedInboundDeleteIds ?? []),
-    outboundBulkDeletePaused: loaded.outboundBulkDeletePaused ?? false,
+    lastSyncedSeq: migrated.lastSyncedSeq,
+    filesByPath: { ...migrated.filesByPath },
+    fileRevsById: { ...migrated.fileRevsById },
+    pendingRemoteRecords: { ...(migrated.pendingRemoteRecords ?? {}) },
+    deferredRemoteRecords: { ...(migrated.deferredRemoteRecords ?? {}) },
+    pendingJournalEntries: (migrated.pendingJournalEntries ?? []).map((e) => ({ ...e })),
+    preservedConflictCount: migrated.preservedConflictCount ?? 0,
+    recentConflicts: (migrated.recentConflicts ?? []).map((c) => ({ ...c })),
+    pausedInboundDeleteIds: new Set<string>(migrated.pausedInboundDeleteIds ?? []),
+    outboundBulkDeletePaused: migrated.outboundBulkDeletePaused ?? false,
     newlyPreservedConflicts: [],
   };
 }
 
-export async function executeInboundPull(ctx: PullExecutionContext): Promise<PullSummary> {
-  const clock = ctx.clock ?? { now: () => Date.now() };
-  const state = initMutablePullState(ctx.vaultId, await ctx.stateStore.load());
-  const rawByNfc = await mapLocalRawPathsByNfc(ctx.vaultStorage, ctx.customConfigDir);
-  const { records, headVaultSeq } = await fetchCollapsedRemoteHeads(ctx, state);
-  const decrypted = await decryptApplicableRecords(ctx, state, records);
-  const { pausedFileIds, pauseInfo } = await collectDestructiveInboundDeletes(
-    ctx,
-    state,
-    decrypted,
-    rawByNfc,
-  );
-
+async function applyDecryptedBatch(params: {
+  readonly ctx: PullExecutionContext;
+  readonly clock: Clock;
+  readonly state: MutablePullState;
+  readonly decrypted: readonly DecryptedInboundRecord[];
+  readonly pausedFileIds: ReadonlySet<string>;
+  readonly rawByNfc: Map<string, string>;
+}): Promise<{
+  readonly appliedUpserts: number;
+  readonly appliedDeletes: number;
+  readonly conflicts: SyncConflict[];
+  readonly needsFollowUpPush: boolean;
+}> {
+  const { ctx, clock, state, decrypted, pausedFileIds, rawByNfc } = params;
   const conflicts: SyncConflict[] = [];
   let [appliedUpserts, appliedDeletes, needsFollowUpPush] = [0, 0, false];
 
@@ -273,15 +228,50 @@ export async function executeInboundPull(ctx: PullExecutionContext): Promise<Pul
       }
     }
   }
-  state.lastSyncedSeq = Math.max(state.lastSyncedSeq, headVaultSeq);
+  return { appliedUpserts, appliedDeletes, conflicts, needsFollowUpPush };
+}
+
+export async function executeInboundPull(ctx: PullExecutionContext): Promise<PullSummary> {
+  const clock = ctx.clock ?? { now: () => Date.now() };
+  const state = initMutablePullState(ctx.vaultId, await ctx.stateStore.load());
+  const rawByNfc = await mapLocalRawPathsByNfc(ctx.vaultStorage, ctx.customConfigDir);
+  const { records, headVaultSeq, snapshotFileIds } = await fetchCollapsedRemoteHeads({
+    ...ctx,
+    lastSyncedSeq: state.lastSyncedSeq,
+    fileRevsById: state.fileRevsById,
+    pendingRemoteRecords: state.pendingRemoteRecords,
+    deferredRemoteRecords: state.deferredRemoteRecords,
+  });
+  const decrypted = await decryptApplicableRecords(ctx, state, records);
+  const purgePass = await executeSnapshotPurgeAndPausePass({
+    ...ctx,
+    clock,
+    state,
+    snapshotFileIds,
+    deleteRecordFileIds: decrypted
+      .filter((d) => d.record.op === "delete")
+      .map((d) => d.record.fileId),
+    rawByNfc,
+  });
+  const batch = await applyDecryptedBatch({
+    ctx,
+    clock,
+    state,
+    decrypted,
+    pausedFileIds: purgePass.pausedFileIds,
+    rawByNfc,
+  });
+  if (!(snapshotFileIds !== null && purgePass.pausedFileIds.size > 0)) {
+    state.lastSyncedSeq = Math.max(state.lastSyncedSeq, headVaultSeq);
+  }
   await ctx.stateStore.save(toSnapshot(state));
   return {
-    appliedUpserts,
-    appliedDeletes,
-    conflicts,
+    appliedUpserts: batch.appliedUpserts,
+    appliedDeletes: purgePass.appliedDeletes + batch.appliedDeletes,
+    conflicts: batch.conflicts,
     preservedConflicts: state.newlyPreservedConflicts,
-    needsFollowUpPush,
-    bulkDeletePaused: pauseInfo,
+    needsFollowUpPush: purgePass.needsFollowUpPush || batch.needsFollowUpPush,
+    bulkDeletePaused: purgePass.pauseInfo,
     lastSyncedSeq: state.lastSyncedSeq,
   };
 }

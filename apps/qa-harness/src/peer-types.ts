@@ -3,6 +3,8 @@ import type {
   BulkDeleteThreshold,
   DecryptedRevisionEntry,
   RestoreRevisionResult,
+  SelectiveCheckoutPolicy,
+  UpdateSelectiveCheckoutOptions,
 } from "@ocs/sync-core";
 
 export type PeerKind = "macos" | "linux-docker";
@@ -10,7 +12,14 @@ export type PeerKind = "macos" | "linux-docker";
 export type PeerConnectionState = "unconfigured" | "probing" | "ready" | "incompatible" | "error";
 
 export type PeerSyncState =
-  "idle" | "syncing" | "offline" | "revoked" | "conflict" | "bulk_delete_paused" | "error";
+  | "idle"
+  | "syncing"
+  | "offline"
+  | "revoked"
+  | "upgrade_required"
+  | "conflict"
+  | "bulk_delete_paused"
+  | "error";
 
 export type PeerSecretBackendKind = "obsidian-keychain" | "qa-profile";
 
@@ -26,6 +35,7 @@ export interface PeerDiagnosticsSnapshot {
   readonly lastError: string | null;
   readonly enrolledDeviceId: string | null;
   readonly syncState: PeerSyncState;
+  readonly requiredClientFormatVersion: number | null;
   readonly lastSyncedSeq: number;
   readonly trackedFileCount: number;
   readonly wsConnected: boolean;
@@ -43,6 +53,7 @@ export interface UpdatePeerSettingsPatch {
   readonly serverUrl?: string;
   readonly vaultId?: string;
   readonly deviceLabel?: string;
+  readonly selectiveCheckout?: SelectiveCheckoutPolicy;
 }
 
 export interface WaitForDiagnosticsOptions {
@@ -76,6 +87,10 @@ export interface ObsidianPeerHandle {
   pairDevice(options: PairPeerDeviceOptions): Promise<PeerDiagnosticsSnapshot>;
   syncNow(): Promise<PeerDiagnosticsSnapshot>;
   updateSettings(patch: UpdatePeerSettingsPatch): Promise<PeerDiagnosticsSnapshot>;
+  updateSelectiveCheckout(
+    policy: SelectiveCheckoutPolicy,
+    options?: UpdateSelectiveCheckoutOptions,
+  ): Promise<PeerDiagnosticsSnapshot>;
   waitForDiagnostics(
     predicate: (diag: PeerDiagnosticsSnapshot) => boolean,
     options?: WaitForDiagnosticsOptions,

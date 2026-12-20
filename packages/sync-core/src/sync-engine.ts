@@ -1,86 +1,141 @@
-import type { PreservedConflictRecord } from "./conflict/conflict-namer.js";
+import {
+  type CheckoutReconcileSummary,
+  ensureUnselectedTrackedDemoted,
+  reconcileCheckoutSelection,
+} from "./checkout/checkout-reconciler.js";
+import {
+  type NormalizedSelectiveCheckoutPolicy,
+  normalizeSelectiveCheckoutPolicy,
+  type SelectiveCheckoutPolicy,
+  type UpdateSelectiveCheckoutOptions,
+} from "./checkout/selective-checkout.js";
 import { sha256Hex } from "./crypto/hash.js";
-import { deriveVaultSubkeys, type VaultMasterKey, type VaultSubkeys } from "./crypto/keys.js";
+import { deriveVaultSubkeys, type VaultSubkeys } from "./crypto/keys.js";
+import { SyncApiError } from "./enrollment-client.js";
 import { replayCommittingJournalEntries } from "./journal/journal-coordinator.js";
 import { enqueueLocalMutationsToJournal } from "./journal/journal-enqueue.js";
+import {
+  buildSyncCycleResult,
+  type SyncCycleResult,
+  type SyncEngineOptions,
+} from "./journal/journal-types.js";
+import { migrateSyncStateSnapshot } from "./migrations/state-migrations.js";
+import {
+  createUpgradeRequiredApiError,
+  resolveClientFormatVersion,
+} from "./migrations/upgrade-guard.js";
 import { validateVaultPath } from "./path-policy.js";
-import type {
-  Clock,
-  HttpTransport,
-  SyncStateSnapshot,
-  SyncStateStore,
-  VaultStorage,
-} from "./ports.js";
+import type { Clock, SyncStateSnapshot, SyncStateStore } from "./ports.js";
 import { EchoGuard, InMemorySyncStateStore } from "./revision-metadata.js";
 import {
   assertValidBulkDeleteThreshold,
-  type BulkDeletePauseInfo,
   type BulkDeleteThreshold,
   DEFAULT_BULK_DELETE_THRESHOLD,
 } from "./safety/bulk-delete-guard.js";
 import { executeInboundPull, type PullSummary, type SyncConflict } from "./sync-pull.js";
 import { executeOutboundPush, type PushSummary } from "./sync-push.js";
 
-export type { SyncConflict };
-
-export interface SyncEngineOptions {
-  readonly serverUrl: string;
-  readonly vaultId: string;
-  readonly deviceToken: string;
-  readonly deviceId?: string;
-  readonly vaultMasterKey: VaultMasterKey;
-  readonly vaultStorage: VaultStorage;
-  readonly stateStore?: SyncStateStore;
-  readonly echoGuard?: EchoGuard;
-  readonly clock?: Clock;
-  readonly bulkDeleteThreshold?: BulkDeleteThreshold;
-  readonly transport?: HttpTransport;
-  readonly customConfigDir?: string;
-}
-
-export interface SyncCycleResult {
-  readonly pulledUpserts: number;
-  readonly pulledDeletes: number;
-  readonly pushedUpserts: number;
-  readonly pushedDeletes: number;
-  readonly uploadedBlobs: number;
-  readonly deduplicatedBlobs: number;
-  readonly replayedCommits: number;
-  readonly conflicts: readonly SyncConflict[];
-  readonly preservedConflicts: readonly PreservedConflictRecord[];
-  readonly preservedConflictCount: number;
-  readonly journalDepth: number;
-  readonly bulkDeletePaused: BulkDeletePauseInfo | null;
-  readonly lastSyncedSeq: number;
-  readonly trackedFileCount: number;
-}
+export type { SyncConflict, SyncCycleResult, SyncEngineOptions };
 
 export class SyncEngine {
   private readonly options: SyncEngineOptions;
   private readonly stateStore: SyncStateStore;
   private readonly echoGuard: EchoGuard;
   private readonly clock: Clock;
+  private readonly clientFormatVersion: number;
   private readonly pendingRenames = new Map<string, string>();
+  private selectiveCheckout: NormalizedSelectiveCheckoutPolicy;
   private bulkDeleteThreshold: BulkDeleteThreshold;
+  private upgradeRequiredVersion: number | null = null;
   private inboundBulkApproved = false;
   private outboundBulkApproved = false;
   private subkeysPromise: Promise<VaultSubkeys> | null = null;
+  private opChain: Promise<void> = Promise.resolve();
 
   constructor(options: SyncEngineOptions) {
     this.options = options;
     this.stateStore = options.stateStore ?? new InMemorySyncStateStore();
     this.clock = options.clock ?? { now: () => Date.now() };
     this.echoGuard = options.echoGuard ?? new EchoGuard({ clock: this.clock });
+    this.clientFormatVersion = resolveClientFormatVersion(options.clientFormatVersion);
+    this.selectiveCheckout = normalizeSelectiveCheckoutPolicy(options.selectiveCheckout);
     this.bulkDeleteThreshold = options.bulkDeleteThreshold
       ? assertValidBulkDeleteThreshold(options.bulkDeleteThreshold)
       : DEFAULT_BULK_DELETE_THRESHOLD;
   }
 
   private getSubkeys(): Promise<VaultSubkeys> {
-    if (!this.subkeysPromise) {
-      this.subkeysPromise = deriveVaultSubkeys(this.options.vaultMasterKey);
-    }
+    if (!this.subkeysPromise) this.subkeysPromise = deriveVaultSubkeys(this.options.vaultMasterKey);
     return this.subkeysPromise;
+  }
+
+  private guardAndCapture<T>(run: () => Promise<T>): Promise<T> {
+    if (this.upgradeRequiredVersion !== null) {
+      return Promise.reject(
+        createUpgradeRequiredApiError(this.clientFormatVersion, this.upgradeRequiredVersion),
+      );
+    }
+    return run().catch((err: unknown) => {
+      if (err instanceof SyncApiError && err.isUpgradeRequired) {
+        this.upgradeRequiredVersion = err.minClientFormatVersion ?? this.clientFormatVersion + 1;
+      }
+      throw err;
+    });
+  }
+
+  private runExclusive<T>(run: () => Promise<T>): Promise<T> {
+    const next = this.opChain.then(run, run);
+    this.opChain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  getClientFormatVersion(): number {
+    return this.clientFormatVersion;
+  }
+  isUpgradeRequiredPaused(): boolean {
+    return this.upgradeRequiredVersion !== null;
+  }
+  getRequiredClientFormatVersion(): number | null {
+    return this.upgradeRequiredVersion;
+  }
+
+  getSelectiveCheckoutPolicy(): NormalizedSelectiveCheckoutPolicy {
+    return {
+      includedPrefixes: [...this.selectiveCheckout.includedPrefixes],
+      excludedPrefixes: [...this.selectiveCheckout.excludedPrefixes],
+    };
+  }
+
+  configureSelectiveCheckout(policy: SelectiveCheckoutPolicy): NormalizedSelectiveCheckoutPolicy {
+    this.selectiveCheckout = normalizeSelectiveCheckoutPolicy(policy);
+    return this.getSelectiveCheckoutPolicy();
+  }
+
+  reconcileSelectiveCheckout(
+    policy: SelectiveCheckoutPolicy,
+    options?: UpdateSelectiveCheckoutOptions,
+    signal?: AbortSignal,
+  ): Promise<CheckoutReconcileSummary> {
+    const normalized = normalizeSelectiveCheckoutPolicy(policy);
+    return this.runExclusive(() => {
+      this.selectiveCheckout = normalized;
+      return this.guardAndCapture(async () =>
+        reconcileCheckoutSelection({
+          ...this.options,
+          clientFormatVersion: this.clientFormatVersion,
+          subkeys: await this.getSubkeys(),
+          stateStore: this.stateStore,
+          echoGuard: this.echoGuard,
+          clock: this.clock,
+          policy: this.selectiveCheckout,
+          ...(options ? { options } : {}),
+          ...(signal ? { signal } : {}),
+        }),
+      );
+    });
   }
 
   configureBulkDeleteThreshold(threshold: BulkDeleteThreshold): void {
@@ -109,130 +164,120 @@ export class SyncEngine {
       const normalized = rawPath.normalize("NFC");
       const stat = await this.options.vaultStorage.stat(normalized);
       if (stat === null) return null;
-      const bytes = await this.options.vaultStorage.readBinary(normalized);
-      return sha256Hex(bytes);
+      return sha256Hex(await this.options.vaultStorage.readBinary(normalized));
     });
   }
 
   async getStateSnapshot(): Promise<SyncStateSnapshot> {
-    return this.stateStore.load();
+    return migrateSyncStateSnapshot(await this.stateStore.load(), this.options.vaultId);
   }
 
-  async pullChanges(signal?: AbortSignal): Promise<PullSummary> {
-    const subkeys = await this.getSubkeys();
-    const approveInbound = this.inboundBulkApproved;
-    const summary = await executeInboundPull({
-      serverUrl: this.options.serverUrl,
-      vaultId: this.options.vaultId,
-      deviceToken: this.options.deviceToken,
-      ...(this.options.deviceId !== undefined ? { deviceId: this.options.deviceId } : {}),
-      subkeys,
-      vaultStorage: this.options.vaultStorage,
-      stateStore: this.stateStore,
-      echoGuard: this.echoGuard,
-      clock: this.clock,
-      bulkDeleteThreshold: this.bulkDeleteThreshold,
-      approveInboundBulkDelete: approveInbound,
-      ...(this.options.transport ? { transport: this.options.transport } : {}),
-      ...(signal ? { signal } : {}),
-      ...(this.options.customConfigDir !== undefined
-        ? { customConfigDir: this.options.customConfigDir }
-        : {}),
+  private pullChangesUnlocked(signal?: AbortSignal): Promise<PullSummary> {
+    return this.guardAndCapture(async () => {
+      const approveInbound = this.inboundBulkApproved;
+      const summary = await executeInboundPull({
+        ...this.options,
+        clientFormatVersion: this.clientFormatVersion,
+        subkeys: await this.getSubkeys(),
+        stateStore: this.stateStore,
+        echoGuard: this.echoGuard,
+        clock: this.clock,
+        bulkDeleteThreshold: this.bulkDeleteThreshold,
+        approveInboundBulkDelete: approveInbound,
+        selectiveCheckout: this.selectiveCheckout,
+        ...(signal ? { signal } : {}),
+      });
+      if (approveInbound && summary.bulkDeletePaused === null) this.inboundBulkApproved = false;
+      return summary;
     });
-    if (approveInbound && summary.bulkDeletePaused === null) {
-      this.inboundBulkApproved = false;
-    }
-    return summary;
   }
 
-  async pushChanges(
+  pullChanges(signal?: AbortSignal): Promise<PullSummary> {
+    return this.runExclusive(() => this.pullChangesUnlocked(signal));
+  }
+
+  private pushChangesUnlocked(
     signal?: AbortSignal,
     blockedNormalizedPaths?: ReadonlySet<string>,
   ): Promise<PushSummary> {
-    const subkeys = await this.getSubkeys();
-    const approveOutbound = this.outboundBulkApproved;
-    const summary = await executeOutboundPush({
-      serverUrl: this.options.serverUrl,
-      vaultId: this.options.vaultId,
-      deviceToken: this.options.deviceToken,
-      subkeys,
-      vaultStorage: this.options.vaultStorage,
-      stateStore: this.stateStore,
-      clock: this.clock,
-      pendingRenames: this.pendingRenames,
-      bulkDeleteThreshold: this.bulkDeleteThreshold,
-      approveOutboundBulkDelete: approveOutbound,
-      ...(blockedNormalizedPaths ? { blockedNormalizedPaths } : {}),
-      ...(this.options.transport ? { transport: this.options.transport } : {}),
-      ...(signal ? { signal } : {}),
-      ...(this.options.customConfigDir !== undefined
-        ? { customConfigDir: this.options.customConfigDir }
-        : {}),
-    });
-    if (approveOutbound && summary.bulkDeletePaused === null) {
-      this.outboundBulkApproved = false;
-    }
-    return summary;
-  }
-
-  private async runPrePullJournalReplay(signal?: AbortSignal) {
-    const subkeys = await this.getSubkeys();
-    return replayCommittingJournalEntries({
-      stateStore: this.stateStore,
-      vaultStorage: this.options.vaultStorage,
-      endpoint: {
-        serverUrl: this.options.serverUrl,
-        vaultId: this.options.vaultId,
-        deviceToken: this.options.deviceToken,
-        subkeys,
-        ...(this.options.transport ? { transport: this.options.transport } : {}),
+    return this.guardAndCapture(async () => {
+      const approveOutbound = this.outboundBulkApproved;
+      const summary = await executeOutboundPush({
+        ...this.options,
+        clientFormatVersion: this.clientFormatVersion,
+        subkeys: await this.getSubkeys(),
+        stateStore: this.stateStore,
+        clock: this.clock,
+        pendingRenames: this.pendingRenames,
+        bulkDeleteThreshold: this.bulkDeleteThreshold,
+        approveOutboundBulkDelete: approveOutbound,
+        selectiveCheckout: this.selectiveCheckout,
+        ...(blockedNormalizedPaths ? { blockedNormalizedPaths } : {}),
         ...(signal ? { signal } : {}),
-      },
+      });
+      if (approveOutbound && summary.bulkDeletePaused === null) this.outboundBulkApproved = false;
+      return summary;
     });
   }
 
-  async syncOnce(signal?: AbortSignal): Promise<SyncCycleResult> {
+  pushChanges(
+    signal?: AbortSignal,
+    blockedNormalizedPaths?: ReadonlySet<string>,
+  ): Promise<PushSummary> {
+    return this.runExclusive(() => this.pushChangesUnlocked(signal, blockedNormalizedPaths));
+  }
+
+  private runPrePullJournalReplay(signal?: AbortSignal) {
+    return this.guardAndCapture(async () =>
+      replayCommittingJournalEntries({
+        stateStore: this.stateStore,
+        vaultStorage: this.options.vaultStorage,
+        endpoint: {
+          serverUrl: this.options.serverUrl,
+          vaultId: this.options.vaultId,
+          deviceToken: this.options.deviceToken,
+          clientFormatVersion: this.clientFormatVersion,
+          subkeys: await this.getSubkeys(),
+          ...(this.options.transport ? { transport: this.options.transport } : {}),
+          ...(signal ? { signal } : {}),
+        },
+      }),
+    );
+  }
+
+  syncOnce(signal?: AbortSignal): Promise<SyncCycleResult> {
+    return this.runExclusive(() => this.syncOnceUnlocked(signal));
+  }
+
+  private async syncOnceUnlocked(signal?: AbortSignal): Promise<SyncCycleResult> {
+    if (this.upgradeRequiredVersion !== null) {
+      throw createUpgradeRequiredApiError(this.clientFormatVersion, this.upgradeRequiredVersion);
+    }
+    await ensureUnselectedTrackedDemoted({
+      ...this.options,
+      getSubkeys: () => this.getSubkeys(),
+      stateStore: this.stateStore,
+      echoGuard: this.echoGuard,
+      clock: this.clock,
+      policy: this.selectiveCheckout,
+    });
     await enqueueLocalMutationsToJournal({
-      vaultId: this.options.vaultId,
-      vaultStorage: this.options.vaultStorage,
+      ...this.options,
       stateStore: this.stateStore,
       pendingRenames: this.pendingRenames,
       clock: this.clock,
-      ...(this.options.customConfigDir !== undefined
-        ? { customConfigDir: this.options.customConfigDir }
-        : {}),
+      selectiveCheckout: this.selectiveCheckout,
     });
     const replayed = await this.runPrePullJournalReplay(signal);
-    const pull1 = await this.pullChanges(signal);
+    const pull1 = await this.pullChangesUnlocked(signal);
     const blockedPaths = new Set<string>(pull1.conflicts.map((c) => c.path.normalize("NFC")));
     for (const [oldPath, newPath] of this.pendingRenames.entries()) {
       if (blockedPaths.has(oldPath)) blockedPaths.add(newPath);
     }
-    const push1 = await this.pushChanges(signal, blockedPaths);
-    const pull2 = push1.needsCatchUpPull ? await this.pullChanges(signal) : null;
-    const push2 = pull2?.needsFollowUpPush ? await this.pushChanges(signal) : null;
-
-    const finalState = await this.stateStore.load();
-    return {
-      pulledUpserts: pull1.appliedUpserts + (pull2?.appliedUpserts ?? 0),
-      pulledDeletes: pull1.appliedDeletes + (pull2?.appliedDeletes ?? 0),
-      pushedUpserts: replayed.pushedUpserts + push1.pushedUpserts + (push2?.pushedUpserts ?? 0),
-      pushedDeletes: replayed.pushedDeletes + push1.pushedDeletes + (push2?.pushedDeletes ?? 0),
-      uploadedBlobs: push1.uploadedBlobs + (push2?.uploadedBlobs ?? 0),
-      deduplicatedBlobs: push1.deduplicatedBlobs + (push2?.deduplicatedBlobs ?? 0),
-      replayedCommits:
-        replayed.replayedCount + push1.replayedCommits + (push2?.replayedCommits ?? 0),
-      conflicts: [...pull1.conflicts, ...push1.conflicts, ...(pull2?.conflicts ?? [])],
-      preservedConflicts: [...pull1.preservedConflicts, ...(pull2?.preservedConflicts ?? [])],
-      preservedConflictCount: finalState.preservedConflictCount ?? 0,
-      journalDepth: (finalState.pendingJournalEntries ?? []).length,
-      bulkDeletePaused:
-        pull2?.bulkDeletePaused ??
-        push2?.bulkDeletePaused ??
-        push1.bulkDeletePaused ??
-        pull1.bulkDeletePaused,
-      lastSyncedSeq: finalState.lastSyncedSeq,
-      trackedFileCount: Object.keys(finalState.filesByPath).length,
-    };
+    const push1 = await this.pushChangesUnlocked(signal, blockedPaths);
+    const pull2 = push1.needsCatchUpPull ? await this.pullChangesUnlocked(signal) : null;
+    const push2 = pull2?.needsFollowUpPush ? await this.pushChangesUnlocked(signal) : null;
+    const finalState = migrateSyncStateSnapshot(await this.stateStore.load(), this.options.vaultId);
+    return buildSyncCycleResult({ replayed, pull1, push1, pull2, push2, finalState });
   }
 }

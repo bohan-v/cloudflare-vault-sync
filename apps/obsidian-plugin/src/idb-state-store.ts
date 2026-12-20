@@ -1,5 +1,9 @@
 import {
+  cloneSyncStateSnapshot,
+  createEmptySyncStateSnapshot,
   InMemorySyncStateStore,
+  migrateSyncStateSnapshot,
+  SYNC_STATE_SCHEMA_VERSION,
   type SyncStateSnapshot,
   type SyncStateStore,
 } from "@ocs/sync-core";
@@ -43,9 +47,7 @@ export function resolveObsidianVaultBaseKey(app: App | undefined): string {
   }
 
   const existing = ephemeralAppKeys.get(app);
-  if (existing) {
-    return existing;
-  }
+  if (existing) return existing;
   const assigned = `ephemeral-app-${nextEphemeralAppSeq++}`;
   ephemeralAppKeys.set(app, assigned);
   return assigned;
@@ -53,34 +55,6 @@ export function resolveObsidianVaultBaseKey(app: App | undefined): string {
 
 export function buildVaultStateDbName(vaultBaseKey: string, vaultId: string): string {
   return `${IDB_DB_PREFIX}:${encodeURIComponent(vaultBaseKey)}:${encodeURIComponent(vaultId)}`;
-}
-
-function emptySnapshot(vaultId?: string): SyncStateSnapshot {
-  return {
-    ...(vaultId !== undefined && vaultId.length > 0 ? { vaultId } : {}),
-    lastSyncedSeq: 0,
-    filesByPath: {},
-    fileRevsById: {},
-    pendingRemoteRecords: {},
-    pendingJournalEntries: [],
-    preservedConflictCount: 0,
-    recentConflicts: [],
-  };
-}
-
-function cloneSnapshot(snapshot: SyncStateSnapshot, fallbackVaultId: string): SyncStateSnapshot {
-  return {
-    vaultId: snapshot.vaultId ?? fallbackVaultId,
-    lastSyncedSeq: snapshot.lastSyncedSeq,
-    filesByPath: { ...snapshot.filesByPath },
-    fileRevsById: { ...snapshot.fileRevsById },
-    pendingRemoteRecords: { ...(snapshot.pendingRemoteRecords ?? {}) },
-    pendingJournalEntries: (snapshot.pendingJournalEntries ?? []).map((e) => ({ ...e })),
-    preservedConflictCount: snapshot.preservedConflictCount ?? 0,
-    recentConflicts: (snapshot.recentConflicts ?? []).map((c) => ({ ...c })),
-    pausedInboundDeleteIds: [...(snapshot.pausedInboundDeleteIds ?? [])],
-    outboundBulkDeletePaused: snapshot.outboundBulkDeletePaused ?? false,
-  };
 }
 
 export interface IndexedDbSyncStateStoreOptions {
@@ -142,30 +116,50 @@ export class IndexedDbSyncStateStore implements SyncStateStore {
     }
   }
 
+  private async upgradeRecordAtomically(
+    db: IDBPDatabase,
+    vaultId: string,
+  ): Promise<SyncStateSnapshot> {
+    const key = this.recordKey(vaultId);
+    const tx = db.transaction(IDB_STORE_NAME, "readwrite", { durability: "strict" });
+    const latest = (await tx.store.get(key)) as SyncStateSnapshot | undefined;
+    if (!latest || typeof latest !== "object") {
+      await tx.done;
+      return createEmptySyncStateSnapshot(vaultId);
+    }
+    const migrated = migrateSyncStateSnapshot(latest, vaultId);
+    if ((latest.stateSchemaVersion ?? 1) < SYNC_STATE_SCHEMA_VERSION) {
+      await tx.store.put(migrated, key);
+    }
+    await tx.done;
+    return migrated;
+  }
+
   async load(): Promise<SyncStateSnapshot> {
     const vaultId = this.currentVaultId();
     if (vaultId.length === 0) {
-      return emptySnapshot();
+      return createEmptySyncStateSnapshot();
     }
     const db = await this.getDatabase(vaultId);
     const raw = (await db.get(IDB_STORE_NAME, this.recordKey(vaultId))) as
       | SyncStateSnapshot
       | undefined;
     if (!raw || typeof raw !== "object") {
-      return emptySnapshot(vaultId);
+      return createEmptySyncStateSnapshot(vaultId);
     }
-    return cloneSnapshot(raw, vaultId);
+    if ((raw.stateSchemaVersion ?? 1) < SYNC_STATE_SCHEMA_VERSION) {
+      return this.upgradeRecordAtomically(db, vaultId);
+    }
+    return migrateSyncStateSnapshot(raw, vaultId);
   }
 
   async save(snapshot: SyncStateSnapshot): Promise<void> {
     const vaultId = (snapshot.vaultId ?? this.currentVaultId()).trim();
-    if (vaultId.length === 0) {
-      return;
-    }
+    if (vaultId.length === 0) return;
     const db = await this.getDatabase(vaultId);
     const tx = db.transaction(IDB_STORE_NAME, "readwrite", { durability: "strict" });
     await Promise.all([
-      tx.store.put(cloneSnapshot(snapshot, vaultId), this.recordKey(vaultId)),
+      tx.store.put(cloneSyncStateSnapshot(snapshot, vaultId), this.recordKey(vaultId)),
       tx.done,
     ]);
   }

@@ -10,6 +10,7 @@ import {
   parsePairDeviceResponse,
   parseRevokeDeviceResponse,
   type RevokeDeviceResponse,
+  safeParseClientUpgradeRequiredEnvelope,
   safeParseErrorEnvelope,
 } from "@ocs/protocol";
 import type { HttpTransport } from "./ports.js";
@@ -19,22 +20,29 @@ export class SyncApiError extends Error {
   readonly status: number | undefined;
   readonly code: ProtocolErrorCode | undefined;
   readonly retryable: boolean;
+  readonly minClientFormatVersion: number | undefined;
 
   constructor(options: {
     readonly message: string;
     readonly retryable: boolean;
     readonly status?: number;
     readonly code?: ProtocolErrorCode;
+    readonly minClientFormatVersion?: number;
   }) {
     super(options.message);
     this.name = "SyncApiError";
     this.status = options.status;
     this.code = options.code;
     this.retryable = options.retryable;
+    this.minClientFormatVersion = options.minClientFormatVersion;
   }
 
   get isRevoked(): boolean {
     return this.code === "device_revoked";
+  }
+
+  get isUpgradeRequired(): boolean {
+    return this.code === "client_upgrade_required" || this.status === 426;
   }
 }
 
@@ -44,7 +52,18 @@ export async function throwSyncApiResponseError(
   fallbackLabel: string,
 ): Promise<never> {
   try {
-    const parsed = safeParseErrorEnvelope(JSON.parse(rawText));
+    const rawJson: unknown = JSON.parse(rawText);
+    const upgradeParsed = safeParseClientUpgradeRequiredEnvelope(rawJson);
+    if (upgradeParsed.success) {
+      throw new SyncApiError({
+        message: upgradeParsed.value.error.message,
+        code: "client_upgrade_required",
+        retryable: false,
+        status,
+        minClientFormatVersion: upgradeParsed.value.minClientFormatVersion,
+      });
+    }
+    const parsed = safeParseErrorEnvelope(rawJson);
     if (parsed.success) {
       throw new SyncApiError({
         message: parsed.value.error.message,

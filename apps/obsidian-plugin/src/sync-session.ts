@@ -3,8 +3,12 @@ import {
   type Clock,
   classifySyncError,
   computeRetryDelayMs,
+  createEmptySyncStateSnapshot,
   type HttpTransport,
+  migrateSyncStateSnapshot,
   type SchedulerTimerHost,
+  type SecretStore,
+  type SelectiveCheckoutPolicy,
   SyncEngine,
   SyncScheduler,
   type SyncStateSnapshot,
@@ -12,11 +16,30 @@ import {
   type VaultStorage,
 } from "@ocs/sync-core";
 import type { App } from "obsidian";
+import type { SyncTelemetryTracker } from "./diagnostics.js";
+import type { ObsidianCloudSyncSettings } from "./settings.js";
 import {
   attachVaultMutationListeners,
-  ObsidianVaultStorageAdapter,
+  resolvePluginVaultStorage,
 } from "./vault-storage-adapter.js";
 import { type WebSocketFactory, WsLiveClient } from "./ws-live-client.js";
+
+export { resolvePluginVaultStorage };
+
+export interface PluginSyncControllerOptions {
+  readonly app: App;
+  readonly getSettings: () => ObsidianCloudSyncSettings;
+  readonly getSecretStore: () => SecretStore;
+  readonly onSyncError: (message: string | null) => void;
+  readonly runHandshakeProbe: () => Promise<void>;
+  readonly clientFormatVersion?: number;
+  readonly transport?: HttpTransport;
+  readonly webSocketFactory?: WebSocketFactory;
+  readonly vaultStorage?: VaultStorage;
+  readonly syncStateStore?: SyncStateStore;
+  readonly timers?: SchedulerTimerHost;
+  readonly clock?: Clock;
+}
 
 export interface ActiveSyncSession {
   readonly key: string;
@@ -32,6 +55,8 @@ export interface CreateSyncSessionOptions {
   readonly vaultId: string;
   readonly deviceToken: string;
   readonly deviceId?: string;
+  readonly clientFormatVersion?: number;
+  readonly selectiveCheckout?: SelectiveCheckoutPolicy;
   readonly vaultMasterKey: Uint8Array<ArrayBuffer>;
   readonly stateStore: SyncStateStore;
   readonly bulkDeleteThreshold?: BulkDeleteThreshold;
@@ -45,6 +70,7 @@ export interface CreateSyncSessionOptions {
   readonly onBackgroundError: (err: unknown) => void;
   readonly onWsConnectionChange: (connected: boolean) => void;
   readonly onRevoked: (reason: string) => void;
+  readonly onUpgradeRequired: (minVersion: number | null, reason: string) => void;
 }
 
 function attachVisibilityFlushListener(onHidden: () => void): () => void {
@@ -57,30 +83,6 @@ function attachVisibilityFlushListener(onHidden: () => void): () => void {
   };
   doc.addEventListener("visibilitychange", handler);
   return () => doc.removeEventListener("visibilitychange", handler);
-}
-
-export function resolvePluginVaultStorage(
-  app: App | undefined,
-  override?: VaultStorage,
-): { readonly vaultStorage: VaultStorage; readonly customConfigDir: string } {
-  const vault = (app as { vault?: App["vault"] } | undefined)?.vault;
-  const customConfigDir = vault?.configDir || ".obsidian";
-  if (override) {
-    return { vaultStorage: override, customConfigDir };
-  }
-  if (vault?.adapter) {
-    return { vaultStorage: new ObsidianVaultStorageAdapter(vault), customConfigDir };
-  }
-  return {
-    customConfigDir,
-    vaultStorage: {
-      listFiles: async () => [],
-      stat: async () => null,
-      readBinary: async () => new Uint8Array(0),
-      writeBinary: async () => undefined,
-      remove: async () => undefined,
-    },
-  };
 }
 
 function wireSessionListeners(params: {
@@ -122,24 +124,13 @@ export function createVaultScopedStateStore(params: {
     async load(): Promise<SyncStateSnapshot> {
       const snap = await baseStore.load();
       if (snap.vaultId !== undefined && snap.vaultId !== vaultId) {
-        return {
-          vaultId,
-          lastSyncedSeq: 0,
-          filesByPath: {},
-          fileRevsById: {},
-          pendingRemoteRecords: {},
-          pendingJournalEntries: [],
-          preservedConflictCount: 0,
-          recentConflicts: [],
-          pausedInboundDeleteIds: [],
-          outboundBulkDeletePaused: false,
-        };
+        return createEmptySyncStateSnapshot(vaultId);
       }
-      return { ...snap, vaultId };
+      return migrateSyncStateSnapshot(snap, vaultId);
     },
     async save(next: SyncStateSnapshot): Promise<void> {
       if (!isSessionActive()) return;
-      const tagged: SyncStateSnapshot = { ...next, vaultId };
+      const tagged = migrateSyncStateSnapshot({ ...next, vaultId }, vaultId);
       await baseStore.save(tagged);
       onStateSaved?.(tagged);
     },
@@ -156,16 +147,7 @@ export async function resetStateStoreOnVaultChange(
     (prev.vaultId !== undefined && prev.vaultId !== nextVaultId) ||
     (previousBoundVaultId !== null && previousBoundVaultId !== nextVaultId);
   if (mismatch) {
-    await baseStore.save({
-      vaultId: nextVaultId,
-      lastSyncedSeq: 0,
-      filesByPath: {},
-      fileRevsById: {},
-      pendingRemoteRecords: {},
-      pendingJournalEntries: [],
-      preservedConflictCount: 0,
-      recentConflicts: [],
-    });
+    await baseStore.save(createEmptySyncStateSnapshot(nextVaultId));
   }
   return mismatch;
 }
@@ -189,21 +171,22 @@ function defaultRetryDelay(err: unknown, attempt: number): number | null {
   return classified.retryable ? computeRetryDelayMs(attempt) : null;
 }
 
+export function buildSyncSessionKey(
+  serverUrl: string,
+  vaultId: string,
+  deviceToken: string,
+  clientFormatVersion?: number,
+): string {
+  return `${serverUrl}|${vaultId}|${deviceToken}|v${clientFormatVersion ?? 1}`;
+}
+
 export function createActiveSyncSession(opts: CreateSyncSessionOptions): ActiveSyncSession {
   const vault = (opts.app as { vault?: App["vault"] } | undefined)?.vault;
   const { vaultStorage, customConfigDir } = resolvePluginVaultStorage(opts.app, opts.vaultStorage);
   const engine = new SyncEngine({
-    serverUrl: opts.serverUrl,
-    vaultId: opts.vaultId,
-    deviceToken: opts.deviceToken,
-    ...(opts.deviceId !== undefined ? { deviceId: opts.deviceId } : {}),
-    vaultMasterKey: opts.vaultMasterKey,
+    ...opts,
     vaultStorage,
-    stateStore: opts.stateStore,
     customConfigDir,
-    ...(opts.bulkDeleteThreshold ? { bulkDeleteThreshold: opts.bulkDeleteThreshold } : {}),
-    ...(opts.transport ? { transport: opts.transport } : {}),
-    ...(opts.clock ? { clock: opts.clock } : {}),
   });
   const scheduler = new SyncScheduler({
     runSync: () => opts.runEngineCycle(engine),
@@ -214,24 +197,83 @@ export function createActiveSyncSession(opts: CreateSyncSessionOptions): ActiveS
     ...(opts.clock ? { clock: opts.clock } : {}),
   });
   const wsClient = new WsLiveClient({
-    serverUrl: opts.serverUrl,
-    vaultId: opts.vaultId,
-    deviceToken: opts.deviceToken,
-    ...(opts.transport ? { transport: opts.transport } : {}),
-    ...(opts.webSocketFactory ? { webSocketFactory: opts.webSocketFactory } : {}),
-    ...(opts.timers ? { timers: opts.timers } : {}),
-    onVaultChanged: (seq) => scheduler.notifyRemoteVaultChanged(seq),
+    ...opts,
     onConnectionChange: opts.onWsConnectionChange,
-    onRevoked: opts.onRevoked,
+    onVaultChanged: (seq) => scheduler.notifyRemoteVaultChanged(seq),
   });
   const detachListeners = wireSessionListeners({ vault, customConfigDir, engine, scheduler });
   scheduler.start();
   wsClient.start();
   return {
-    key: `${opts.serverUrl}|${opts.vaultId}|${opts.deviceToken}`,
+    key: buildSyncSessionKey(
+      opts.serverUrl,
+      opts.vaultId,
+      opts.deviceToken,
+      opts.clientFormatVersion,
+    ),
     engine,
     scheduler,
     wsClient,
     detachListeners,
   };
+}
+
+export interface BindManagedSyncSessionParams {
+  readonly baseOpts: PluginSyncControllerOptions;
+  readonly baseStateStore: SyncStateStore;
+  readonly telemetry: SyncTelemetryTracker;
+  readonly serverUrl: string;
+  readonly vaultId: string;
+  readonly deviceToken: string;
+  readonly selectiveCheckout?: SelectiveCheckoutPolicy;
+  readonly vaultMasterKey: Uint8Array<ArrayBuffer>;
+  readonly isCurrentSession: (candidate: ActiveSyncSession) => boolean;
+  readonly isUnloaded: () => boolean;
+  readonly runEngineCycle: (engine: SyncEngine) => Promise<void>;
+  readonly onSyncFailure: (err: unknown) => void;
+  readonly onTeardown: () => void;
+}
+
+export function bindManagedSyncSession(params: BindManagedSyncSessionParams): ActiveSyncSession {
+  const { telemetry } = params;
+  let created: ActiveSyncSession | null = null;
+  const scopedStore = createVaultScopedStateStore({
+    baseStore: params.baseStateStore,
+    vaultId: params.vaultId,
+    isSessionActive: () => created !== null && params.isCurrentSession(created),
+    onStateSaved: (snap) => telemetry.applySavedSnapshot(snap),
+  });
+  const deviceId = telemetry.enrolledDeviceId;
+  created = createActiveSyncSession({
+    ...params.baseOpts,
+    serverUrl: params.serverUrl,
+    vaultId: params.vaultId,
+    deviceToken: params.deviceToken,
+    ...(deviceId !== null ? { deviceId } : {}),
+    ...(params.selectiveCheckout ? { selectiveCheckout: params.selectiveCheckout } : {}),
+    vaultMasterKey: params.vaultMasterKey,
+    stateStore: scopedStore,
+    bulkDeleteThreshold: telemetry.bulkDeleteThreshold,
+    runEngineCycle: params.runEngineCycle,
+    getLastSyncedSeq: () => telemetry.lastSyncedSeq,
+    onBackgroundError: params.onSyncFailure,
+    onWsConnectionChange: (connected) => {
+      telemetry.wsConnected = connected;
+      if (connected && telemetry.syncState === "offline" && !params.isUnloaded()) {
+        void created?.scheduler.flushNow().catch(() => undefined);
+      }
+    },
+    onRevoked: (reason) => {
+      telemetry.syncState = "revoked";
+      params.baseOpts.onSyncError(reason);
+      params.onTeardown();
+    },
+    onUpgradeRequired: (minVersion, reason) => {
+      telemetry.enterUpgradeRequired(minVersion);
+      params.baseOpts.onSyncError(reason);
+      params.onTeardown();
+    },
+  });
+  if (telemetry.pendingBulkApproval) created.engine.approvePendingBulkDelete();
+  return created;
 }

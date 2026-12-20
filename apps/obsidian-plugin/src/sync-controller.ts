@@ -1,53 +1,31 @@
+import type { HandshakeResponse } from "@ocs/protocol";
 import {
   type BulkDeleteThreshold,
-  type Clock,
   classifySyncError,
-  type HttpTransport,
-  type SchedulerTimerHost,
-  type SecretStore,
+  type SelectiveCheckoutPolicy,
   type SyncEngine,
   type SyncStateStore,
-  type VaultStorage,
+  type UpdateSelectiveCheckoutOptions,
 } from "@ocs/sync-core";
-import type { App } from "obsidian";
 import { type SyncControllerDiagnostics, SyncTelemetryTracker } from "./diagnostics.js";
 import { createDefaultPluginStateStore } from "./idb-state-store.js";
 import {
-  readStoredDeviceId,
-  readStoredSyncCredentials,
-  requestPairingTokensForDevice,
-  saveStoredSyncCredentials,
+  enrollAndSaveVaultCredentials,
+  loadInitialVaultCredentials,
+  type PairDeviceOptions,
+  readReadySessionTarget,
+  type StoredSyncCredentials,
 } from "./secret-keys.js";
-import type { ObsidianCloudSyncSettings } from "./settings.js";
 import {
   type ActiveSyncSession,
-  createActiveSyncSession,
-  createVaultScopedStateStore,
+  bindManagedSyncSession,
+  buildSyncSessionKey,
   disposeSyncSession,
+  type PluginSyncControllerOptions,
   resetStateStoreOnVaultChange,
 } from "./sync-session.js";
-import type { WebSocketFactory } from "./ws-live-client.js";
 
-export type { SyncControllerDiagnostics };
-
-export interface PairDeviceOptions {
-  readonly pairingCode: string;
-  readonly vaultMasterKeyBase64Url?: string;
-}
-
-export interface PluginSyncControllerOptions {
-  readonly app: App;
-  readonly getSettings: () => ObsidianCloudSyncSettings;
-  readonly getSecretStore: () => SecretStore;
-  readonly onSyncError: (message: string | null) => void;
-  readonly runHandshakeProbe: () => Promise<void>;
-  readonly transport?: HttpTransport;
-  readonly webSocketFactory?: WebSocketFactory;
-  readonly vaultStorage?: VaultStorage;
-  readonly syncStateStore?: SyncStateStore;
-  readonly timers?: SchedulerTimerHost;
-  readonly clock?: Clock;
-}
+export type { PairDeviceOptions, PluginSyncControllerOptions, SyncControllerDiagnostics };
 
 export class PluginSyncController {
   private readonly opts: PluginSyncControllerOptions;
@@ -72,14 +50,22 @@ export class PluginSyncController {
   getStateStore(): SyncStateStore {
     return this.stateStore;
   }
-
   getSnapshot(): SyncControllerDiagnostics {
     return this.telemetry.toSnapshot();
   }
+  notifyLocalFilesRestored(): void {
+    this.session?.scheduler.notifyLocalMutation();
+  }
+
+  private isHalted(): boolean {
+    const s = this.telemetry.syncState;
+    return this.unloaded || s === "revoked" || s === "upgrade_required";
+  }
 
   configureBulkDeleteThreshold(threshold: BulkDeleteThreshold): void {
-    const validated = this.telemetry.setBulkDeleteThreshold(threshold);
-    this.session?.engine.configureBulkDeleteThreshold(validated);
+    this.session?.engine.configureBulkDeleteThreshold(
+      this.telemetry.setBulkDeleteThreshold(threshold),
+    );
   }
 
   async approvePendingBulkDelete(): Promise<void> {
@@ -92,8 +78,14 @@ export class PluginSyncController {
     }
   }
 
-  notifyLocalFilesRestored(): void {
-    this.session?.scheduler.notifyLocalMutation();
+  handleHandshakeEvaluated(handshake: HandshakeResponse | null, probeError: string | null): void {
+    const action = this.telemetry.evaluateHandshake(handshake);
+    if (action === "upgrade_required") {
+      this.opts.onSyncError(probeError);
+      this.teardownActiveSession();
+    } else if (action === "cleared") {
+      this.opts.onSyncError(null);
+    }
   }
 
   async initializeOnLoad(): Promise<boolean> {
@@ -101,88 +93,97 @@ export class PluginSyncController {
     const cleanUrl = this.opts.getSettings().serverUrl.trim();
     const cleanVault = this.opts.getSettings().vaultId.trim();
     const saved = await this.stateStore.load();
-    const matchesVault =
-      saved.vaultId === undefined || (cleanVault.length > 0 && saved.vaultId === cleanVault);
-    if (matchesVault) this.telemetry.applySavedSnapshot(saved);
-    else this.telemetry.resetVaultCounters();
-
-    let store: SecretStore;
-    try {
-      store = this.opts.getSecretStore();
-      this.telemetry.enrolledDeviceId = await readStoredDeviceId(
-        store,
-        cleanVault.length > 0 ? cleanVault : undefined,
-      );
-    } catch {
-      return false;
+    if (saved.vaultId === undefined || (cleanVault.length > 0 && saved.vaultId === cleanVault)) {
+      this.telemetry.applySavedSnapshot(saved);
+    } else {
+      this.telemetry.resetVaultCounters();
     }
-
-    if (cleanUrl.length === 0 || cleanVault.length === 0) return false;
-    const creds = await readStoredSyncCredentials(store, cleanVault);
-    if (!creds) return false;
-    if (creds.deviceId !== null) this.telemetry.enrolledDeviceId = creds.deviceId;
+    const loaded = await loadInitialVaultCredentials({
+      getSecretStore: this.opts.getSecretStore,
+      serverUrl: cleanUrl,
+      vaultId: cleanVault,
+    });
+    if (!loaded) return false;
+    this.telemetry.enrolledDeviceId = loaded.enrolledDeviceId;
+    if (!loaded.creds) return false;
     this.boundVaultId = cleanVault;
-    this.activateSession(cleanUrl, cleanVault, creds.deviceToken, creds.vaultMasterKey);
-    void this.opts.runHandshakeProbe().then(() => this.syncNow());
+    void this.startInitialProbeAndSync();
     return true;
   }
 
+  private async startInitialProbeAndSync(): Promise<void> {
+    await this.opts.runHandshakeProbe();
+    if (this.isHalted()) return;
+    await this.syncNow();
+  }
+
   async pairDevice(options: PairDeviceOptions): Promise<void> {
-    const settings = this.opts.getSettings();
-    const serverUrl = settings.serverUrl.trim();
-    const vaultId = settings.vaultId.trim();
-    if (serverUrl.length === 0 || vaultId.length === 0) {
+    const { serverUrl: rawUrl, vaultId: rawVault, deviceLabel } = this.opts.getSettings();
+    const [serverUrl, vaultId] = [rawUrl.trim(), rawVault.trim()];
+    if (!serverUrl || !vaultId) {
       throw new Error("Configure both serverUrl and vaultId before pairing a device");
     }
     try {
-      const enrolled = await requestPairingTokensForDevice({
+      const enrolled = await enrollAndSaveVaultCredentials({
+        ...options,
+        store: this.opts.getSecretStore(),
         serverUrl,
         vaultId,
-        pairingCode: options.pairingCode,
-        deviceLabel: settings.deviceLabel,
-        ...(options.vaultMasterKeyBase64Url !== undefined
-          ? { vaultMasterKeyBase64Url: options.vaultMasterKeyBase64Url }
-          : {}),
+        deviceLabel,
         ...(this.opts.transport ? { transport: this.opts.transport } : {}),
       });
       this.teardownActiveSession();
-      await saveStoredSyncCredentials(this.opts.getSecretStore(), { ...enrolled, vaultId });
       if (await resetStateStoreOnVaultChange(this.stateStore, vaultId, this.boundVaultId)) {
         this.telemetry.resetVaultCounters();
       }
       this.boundVaultId = vaultId;
       this.telemetry.enrolledDeviceId = enrolled.deviceId;
       this.telemetry.syncState = "idle";
+      this.telemetry.requiredClientFormatVersion = null;
       this.opts.onSyncError(null);
-      this.activateSession(serverUrl, vaultId, enrolled.deviceToken, enrolled.vaultMasterKey);
       await this.opts.runHandshakeProbe();
+      if (this.isHalted()) return;
+      this.activateSession(serverUrl, vaultId, enrolled);
       await this.syncNow();
     } catch (err) {
-      const classified = classifySyncError(err);
-      if (this.session === null) {
-        this.telemetry.syncState = classified.category === "revoked" ? "revoked" : "error";
-      }
-      this.opts.onSyncError(classified.message);
+      if (this.session === null) this.telemetry.applyError(err);
+      this.opts.onSyncError(classifySyncError(err).message);
       throw err;
     }
   }
 
-  async syncNow(): Promise<void> {
-    if (this.unloaded || this.telemetry.syncState === "revoked") return;
+  private async runGuarded(action: (active: ActiveSyncSession) => Promise<void>): Promise<void> {
+    if (this.isHalted()) return;
     const active = await this.ensureSessionReady();
     if (!active) return;
     try {
-      await active.scheduler.flushNow();
+      await action(active);
     } catch (err) {
       this.applySyncFailure(err);
     }
   }
 
+  applySelectiveCheckout(
+    policy: SelectiveCheckoutPolicy,
+    options?: UpdateSelectiveCheckoutOptions,
+  ): Promise<void> {
+    return this.runGuarded(async (active) => {
+      const summary = await active.engine.reconcileSelectiveCheckout(policy, options);
+      if (summary.needsFollowUpPush) await active.scheduler.flushNow();
+    });
+  }
+
+  syncNow(): Promise<void> {
+    return this.runGuarded((active) => active.scheduler.flushNow());
+  }
+
   handleSettingsUpdated(): void {
-    const cleanUrl = this.opts.getSettings().serverUrl.trim();
-    const cleanVault = this.opts.getSettings().vaultId.trim();
+    const { serverUrl, vaultId, selectiveCheckout } = this.opts.getSettings();
+    const [cleanUrl, cleanVault] = [serverUrl.trim(), vaultId.trim()];
     if (this.session && !this.session.key.startsWith(`${cleanUrl}|${cleanVault}|`)) {
       this.teardownActiveSession();
+    } else if (this.session && selectiveCheckout !== undefined) {
+      this.session.engine.configureSelectiveCheckout(selectiveCheckout);
     }
     if (this.boundVaultId !== null && this.boundVaultId !== cleanVault) {
       this.closeOwnedStore();
@@ -195,82 +196,59 @@ export class PluginSyncController {
 
   shutdown(): void {
     this.unloaded = true;
-    this.telemetry.pendingBulkApproval = false;
-    const current = this.session;
-    this.session = null;
-    this.telemetry.wsConnected = false;
-    disposeSyncSession(current, false);
+    this.teardownActiveSession();
     this.closeOwnedStore();
   }
 
   private async ensureSessionReady(): Promise<ActiveSyncSession | null> {
-    const cleanUrl = this.opts.getSettings().serverUrl.trim();
-    const cleanVault = this.opts.getSettings().vaultId.trim();
-    if (cleanUrl.length === 0 || cleanVault.length === 0) return null;
-    const creds = await readStoredSyncCredentials(this.opts.getSecretStore(), cleanVault).catch(
-      () => null,
+    const settings = this.opts.getSettings();
+    const target = await readReadySessionTarget({
+      getSecretStore: this.opts.getSecretStore,
+      serverUrl: settings.serverUrl,
+      vaultId: settings.vaultId,
+    });
+    if (!target) return null;
+    if (target.creds.deviceId !== null) this.telemetry.enrolledDeviceId = target.creds.deviceId;
+    this.boundVaultId = target.cleanVault;
+    const desiredKey = buildSyncSessionKey(
+      target.cleanUrl,
+      target.cleanVault,
+      target.creds.deviceToken,
+      this.opts.clientFormatVersion,
     );
-    if (!creds) return null;
-    if (creds.deviceId !== null) this.telemetry.enrolledDeviceId = creds.deviceId;
-    this.boundVaultId = cleanVault;
-
-    const desiredKey = `${cleanUrl}|${cleanVault}|${creds.deviceToken}`;
-    if (this.session && this.session.key === desiredKey) return this.session;
-    return this.activateSession(cleanUrl, cleanVault, creds.deviceToken, creds.vaultMasterKey);
+    if (this.session?.key === desiredKey) return this.session;
+    return this.activateSession(target.cleanUrl, target.cleanVault, target.creds);
   }
 
   private activateSession(
     serverUrl: string,
     vaultId: string,
-    deviceToken: string,
-    vaultMasterKey: Uint8Array<ArrayBuffer>,
+    creds: StoredSyncCredentials,
   ): ActiveSyncSession {
     this.teardownActiveSession();
-    let created: ActiveSyncSession | null = null;
-    const scopedStore = createVaultScopedStateStore({
-      baseStore: this.stateStore,
-      vaultId,
-      isSessionActive: () => created !== null && this.session === created,
-      onStateSaved: (snap) => this.telemetry.applySavedSnapshot(snap),
-    });
-    const deviceId = this.telemetry.enrolledDeviceId;
-    created = createActiveSyncSession({
-      ...this.opts,
+    const selectiveCheckout = this.opts.getSettings().selectiveCheckout;
+    this.session = bindManagedSyncSession({
+      baseOpts: this.opts,
+      baseStateStore: this.stateStore,
+      telemetry: this.telemetry,
       serverUrl,
       vaultId,
-      deviceToken,
-      ...(deviceId !== null ? { deviceId } : {}),
-      vaultMasterKey,
-      stateStore: scopedStore,
-      bulkDeleteThreshold: this.telemetry.bulkDeleteThreshold,
+      deviceToken: creds.deviceToken,
+      ...(selectiveCheckout ? { selectiveCheckout } : {}),
+      vaultMasterKey: creds.vaultMasterKey,
+      isCurrentSession: (cand) => this.session === cand,
+      isUnloaded: () => this.unloaded,
       runEngineCycle: (engine) => this.executeEngineCycle(engine),
-      getLastSyncedSeq: () => this.telemetry.lastSyncedSeq,
-      onBackgroundError: (err) => this.applySyncFailure(err),
-      onWsConnectionChange: (connected) => {
-        this.telemetry.wsConnected = connected;
-        if (connected && this.telemetry.syncState === "offline" && !this.unloaded) {
-          void created?.scheduler.flushNow().catch(() => undefined);
-        }
-      },
-      onRevoked: (reason) => {
-        this.telemetry.syncState = "revoked";
-        this.opts.onSyncError(reason);
-        this.teardownActiveSession();
-      },
+      onSyncFailure: (err) => this.applySyncFailure(err),
+      onTeardown: () => this.teardownActiveSession(),
     });
-    if (this.telemetry.pendingBulkApproval) created.engine.approvePendingBulkDelete();
-    this.session = created;
-    return created;
+    return this.session;
   }
 
   private async executeEngineCycle(engine: SyncEngine): Promise<void> {
-    const isStale = () =>
-      this.unloaded ||
-      this.telemetry.syncState === "revoked" ||
-      this.session === null ||
-      this.session.engine !== engine;
+    const isStale = () => this.isHalted() || this.session?.engine !== engine;
     if (isStale()) return;
-    if (!this.unloaded) this.telemetry.syncState = "syncing";
+    this.telemetry.syncState = "syncing";
     if (this.telemetry.pendingBulkApproval) {
       engine.approvePendingBulkDelete();
       this.telemetry.pendingBulkApproval = false;
@@ -282,9 +260,9 @@ export class PluginSyncController {
   }
 
   private applySyncFailure(err: unknown): void {
-    const { message, isRevoked } = this.telemetry.applyError(err);
+    const { message, isRevoked, isUpgradeRequired } = this.telemetry.applyError(err);
     this.opts.onSyncError(message);
-    if (isRevoked) this.teardownActiveSession();
+    if (isRevoked || isUpgradeRequired) this.teardownActiveSession();
   }
 
   private teardownActiveSession(): void {

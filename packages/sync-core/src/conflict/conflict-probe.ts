@@ -28,6 +28,7 @@ export interface InboundConflictContext {
   readonly vaultId: string;
   readonly deviceToken: string;
   readonly deviceId?: string;
+  readonly clientFormatVersion?: number;
   readonly subkeys: VaultSubkeys;
   readonly vaultStorage: VaultStorage;
   readonly echoGuard: EchoGuard;

@@ -29,11 +29,12 @@ const SAMPLE_TS = "2026-04-17T12:00:00.000Z";
 const SAMPLE_CIPHERTEXT = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA";
 
 describe("@ocs/protocol Wave 2A contracts", () => {
-  it("advertises whole-file-r2-v1 and ws-hibernation-v1 alongside e2ee-v1", () => {
+  it("advertises whole-file-r2-v1, ws-hibernation-v1, and selective-checkout-v1 alongside e2ee-v1", () => {
     expect(DEFAULT_HANDSHAKE_CAPABILITIES).toEqual([
       "e2ee-v1",
       "whole-file-r2-v1",
       "ws-hibernation-v1",
+      "selective-checkout-v1",
     ]);
   });
 

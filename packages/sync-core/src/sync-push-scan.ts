@@ -1,3 +1,7 @@
+import {
+  isPathSelectedByPolicy,
+  type SelectiveCheckoutPolicy,
+} from "./checkout/selective-checkout.js";
 import { sha256Hex } from "./crypto/hash.js";
 import { detectCaseCollisions, validateVaultPath } from "./path-policy.js";
 import type { TrackedFileState, VaultStorage } from "./ports.js";
@@ -22,12 +26,21 @@ function collectValidLocalPaths(params: {
   readonly rawPaths: readonly string[];
   readonly trackedByPath: Readonly<Record<string, TrackedFileState>>;
   readonly conflicts: SyncConflict[];
+  readonly selectiveCheckout?: SelectiveCheckoutPolicy;
   readonly customConfigDir?: string;
 }): Array<{ readonly rawPath: string; readonly normalizedPath: string }> {
-  const { rawPaths, trackedByPath, conflicts, customConfigDir } = params;
+  const { rawPaths, trackedByPath, conflicts, selectiveCheckout, customConfigDir } = params;
   const pathOpts = customConfigDir !== undefined ? { customConfigDir } : undefined;
+  const selectedRawPaths = rawPaths.filter((rawPath) => {
+    const check = validateVaultPath(rawPath, pathOpts);
+    return (
+      !check.valid ||
+      check.excluded ||
+      isPathSelectedByPolicy(check.normalizedPath, selectiveCheckout)
+    );
+  });
   const blockedRaw = new Set<string>();
-  for (const group of detectCaseCollisions(rawPaths, pathOpts)) {
+  for (const group of detectCaseCollisions(selectedRawPaths, pathOpts)) {
     const trackedRaw = group.paths.find((p) => trackedByPath[p.normalize("NFC")] !== undefined);
     for (const colliding of group.paths) {
       if (colliding !== trackedRaw) {
@@ -42,14 +55,14 @@ function collectValidLocalPaths(params: {
   }
 
   const valid: Array<{ readonly rawPath: string; readonly normalizedPath: string }> = [];
-  for (const rawPath of rawPaths) {
+  for (const rawPath of selectedRawPaths) {
     if (blockedRaw.has(rawPath)) continue;
     const check = validateVaultPath(rawPath, pathOpts);
     if (!check.valid) {
       conflicts.push({ path: rawPath, reason: "invalid_local_path", message: check.message });
       continue;
     }
-    if (!check.excluded) {
+    if (!check.excluded && isPathSelectedByPolicy(check.normalizedPath, selectiveCheckout)) {
       valid.push({ rawPath, normalizedPath: check.normalizedPath });
     }
   }
@@ -140,24 +153,13 @@ export async function buildOutboundScanPlan(params: {
   readonly pendingRenames: Map<string, string>;
   readonly conflicts: SyncConflict[];
   readonly blockedNormalizedPaths?: ReadonlySet<string>;
+  readonly selectiveCheckout?: SelectiveCheckoutPolicy;
   readonly customConfigDir?: string;
 }): Promise<LocalScanPlan> {
-  const {
-    vaultStorage,
-    preScanTracked,
-    filesByPath,
-    pendingRenames,
-    conflicts,
-    blockedNormalizedPaths = new Set<string>(),
-    customConfigDir,
-  } = params;
+  const { vaultStorage, preScanTracked, filesByPath, pendingRenames } = params;
+  const blockedNormalizedPaths = params.blockedNormalizedPaths ?? new Set<string>();
   const rawPaths = await vaultStorage.listFiles();
-  const validPaths = collectValidLocalPaths({
-    rawPaths,
-    trackedByPath: filesByPath,
-    conflicts,
-    ...(customConfigDir !== undefined ? { customConfigDir } : {}),
-  });
+  const validPaths = collectValidLocalPaths({ ...params, rawPaths, trackedByPath: filesByPath });
   const { changed, presentNormalized } = await scanChangedCandidates({
     vaultStorage,
     validPaths,
@@ -165,7 +167,10 @@ export async function buildOutboundScanPlan(params: {
     blockedNormalizedPaths,
   });
   const missingTracked = preScanTracked.filter(
-    (t) => !presentNormalized.has(t.path) && !blockedNormalizedPaths.has(t.path),
+    (t) =>
+      isPathSelectedByPolicy(t.path, params.selectiveCheckout) &&
+      !presentNormalized.has(t.path) &&
+      !blockedNormalizedPaths.has(t.path),
   );
   const newCandidates = changed.filter((c) => filesByPath[c.normalizedPath] === undefined);
   const { renamedFromByNewPath, remainingMissing } = matchRenamedTrackedFiles({
@@ -174,9 +179,7 @@ export async function buildOutboundScanPlan(params: {
     pendingRenames,
   });
   for (const oldPath of [...pendingRenames.keys()]) {
-    if (!blockedNormalizedPaths.has(oldPath)) {
-      pendingRenames.delete(oldPath);
-    }
+    if (!blockedNormalizedPaths.has(oldPath)) pendingRenames.delete(oldPath);
   }
   return { changed, renamedFromByNewPath, remainingMissing };
 }

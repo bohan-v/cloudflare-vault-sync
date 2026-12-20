@@ -26,6 +26,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildWorker } from "../../worker/scripts/build.mjs";
 import manifest from "../manifest.json" with { type: "json" };
 import ObsidianCloudSyncPlugin, {
+  deriveVaultScopedSecretKeys,
   SECRET_KEY_DEVICE_ID,
   SECRET_KEY_DEVICE_TOKEN,
   SECRET_KEY_VAULT_MASTER_KEY,
@@ -291,7 +292,8 @@ describe("obsidian-cloud-sync Wave 2A plugin integration (pairDevice, syncNow, b
     );
 
     // Pre-seed Peer B via qaSecrets and verify onload() automatically connects WS + catches up!
-    const tokenA = await pluginA.getSecretStore().getSecret(SECRET_KEY_DEVICE_TOKEN);
+    const scopedKeys = await deriveVaultScopedSecretKeys(vaultId);
+    const tokenA = await pluginA.getSecretStore().getSecret(scopedKeys.deviceToken);
     expect(tokenA).toMatch(/^ocs_dev_/);
     const { pairingCode: codeB } = await createPairingCode({
       serverUrl,
@@ -315,8 +317,8 @@ describe("obsidian-cloud-sync Wave 2A plugin integration (pairDevice, syncNow, b
       pairingCode: codeB,
       vaultMasterKeyBase64Url: sharedVmkEncoded,
     });
-    const deviceBId = (await tempPlugin.getSecretStore().getSecret(SECRET_KEY_DEVICE_ID))!;
-    const deviceBToken = (await tempPlugin.getSecretStore().getSecret(SECRET_KEY_DEVICE_TOKEN))!;
+    const deviceBId = (await tempPlugin.getSecretStore().getSecret(scopedKeys.deviceId))!;
+    const deviceBToken = (await tempPlugin.getSecretStore().getSecret(scopedKeys.deviceToken))!;
     tempPlugin.onunload();
 
     const peerBVault = createFakeObsidianVaultApp();
@@ -411,7 +413,8 @@ describe("obsidian-cloud-sync Wave 2A plugin integration (pairDevice, syncNow, b
 
     // Omit vaultMasterKeyBase64Url -> generates fresh 32-byte base64url VMK (43 chars)
     await plugin1.pairDevice({ pairingCode: code1 });
-    const generatedVmk = await plugin1.getSecretStore().getSecret(SECRET_KEY_VAULT_MASTER_KEY);
+    const scopedKeys = await deriveVaultScopedSecretKeys(vaultId);
+    const generatedVmk = await plugin1.getSecretStore().getSecret(scopedKeys.vaultMasterKey);
     expect(generatedVmk).toMatch(/^[A-Za-z0-9\-_]{43}$/);
 
     const vault2 = createFakeObsidianVaultApp();

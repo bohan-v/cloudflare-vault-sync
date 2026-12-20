@@ -1,4 +1,5 @@
 import { PROTOCOL_VERSION, safeParseHandshakeResponse } from "@ocs/protocol";
+import type { SelectiveCheckoutPolicy, UpdateSelectiveCheckoutOptions } from "@ocs/sync-core";
 import type { Page } from "playwright-core";
 import type {
   PairPeerDeviceOptions,
@@ -25,6 +26,7 @@ const VALID_SYNC_STATES = new Set<PeerSyncState>([
   "syncing",
   "offline",
   "revoked",
+  "upgrade_required",
   "conflict",
   "bulk_delete_paused",
   "error",
@@ -37,6 +39,10 @@ interface RendererSyncPluginInstance {
   pairDevice(options: PairPeerDeviceOptions): Promise<unknown>;
   syncNow(): Promise<unknown>;
   updateSettings(patch: UpdatePeerSettingsPatch): Promise<void>;
+  updateSelectiveCheckout(
+    policy: SelectiveCheckoutPolicy,
+    options?: UpdateSelectiveCheckoutOptions,
+  ): Promise<unknown>;
 }
 
 interface RendererWindowWithPlugin {
@@ -53,6 +59,10 @@ export interface ObsidianCdpSyncActions {
   pairDevice(options: PairPeerDeviceOptions): Promise<PeerDiagnosticsSnapshot>;
   syncNow(): Promise<PeerDiagnosticsSnapshot>;
   updateSettings(patch: UpdatePeerSettingsPatch): Promise<PeerDiagnosticsSnapshot>;
+  updateSelectiveCheckout(
+    policy: SelectiveCheckoutPolicy,
+    options?: UpdateSelectiveCheckoutOptions,
+  ): Promise<PeerDiagnosticsSnapshot>;
   waitForDiagnostics(
     predicate: (diag: PeerDiagnosticsSnapshot) => boolean,
     options?: WaitForDiagnosticsOptions,
@@ -80,12 +90,21 @@ function isNonNegativeSafeInt(val: unknown): val is number {
   return typeof val === "number" && Number.isSafeInteger(val) && val >= 0;
 }
 
+function isValidRequiredFormat(val: unknown): val is number | null | undefined {
+  return (
+    val === null ||
+    val === undefined ||
+    (typeof val === "number" && Number.isSafeInteger(val) && val >= 1)
+  );
+}
+
 function hasValidSyncFields(rec: Record<string, unknown>): boolean {
   const syncState = rec.syncState;
   return (
     (rec.enrolledDeviceId === null || typeof rec.enrolledDeviceId === "string") &&
     typeof syncState === "string" &&
     VALID_SYNC_STATES.has(syncState as PeerSyncState) &&
+    isValidRequiredFormat(rec.requiredClientFormatVersion) &&
     isNonNegativeSafeInt(rec.lastSyncedSeq) &&
     isNonNegativeSafeInt(rec.trackedFileCount) &&
     typeof rec.wsConnected === "boolean" &&
@@ -125,6 +144,8 @@ export function parseDiagnosticsPayload(raw: unknown): PeerDiagnosticsSnapshot {
     lastError: rec.lastError as string | null,
     enrolledDeviceId: rec.enrolledDeviceId as string | null,
     syncState: rec.syncState as PeerSyncState,
+    requiredClientFormatVersion:
+      (rec.requiredClientFormatVersion as number | null | undefined) ?? null,
     lastSyncedSeq: rec.lastSyncedSeq as number,
     trackedFileCount: rec.trackedFileCount as number,
     wsConnected: rec.wsConnected as boolean,
@@ -134,23 +155,19 @@ export function parseDiagnosticsPayload(raw: unknown): PeerDiagnosticsSnapshot {
   };
 }
 
-async function readPluginDiagnosticsOnPage(page: Page): Promise<PeerDiagnosticsSnapshot> {
-  const raw = await page.evaluate((id) => {
-    const win = globalThis as unknown as RendererWindowWithPlugin;
-    const plugin = win.app?.plugins?.plugins[id];
-    if (!plugin) throw new Error(`Plugin "${id}" is not loaded`);
-    return plugin.getDiagnostics();
-  }, SYNC_PLUGIN_ID);
-  return parseDiagnosticsPayload(raw);
-}
-
-async function probePluginConnectionOnPage(page: Page): Promise<PeerDiagnosticsSnapshot> {
-  const raw = await page.evaluate(async (id) => {
-    const win = globalThis as unknown as RendererWindowWithPlugin;
-    const plugin = win.app?.plugins?.plugins[id];
-    if (!plugin) throw new Error(`Plugin "${id}" is not loaded`);
-    return await plugin.probeConnection();
-  }, SYNC_PLUGIN_ID);
+async function evalPluginCall(
+  page: Page,
+  action: "getDiagnostics" | "probeConnection" | "syncNow",
+): Promise<PeerDiagnosticsSnapshot> {
+  const raw = await page.evaluate(
+    async ({ id, method }) => {
+      const win = globalThis as unknown as RendererWindowWithPlugin;
+      const plugin = win.app?.plugins?.plugins[id];
+      if (!plugin) throw new Error(`Plugin "${id}" is not loaded`);
+      return await plugin[method]();
+    },
+    { id: SYNC_PLUGIN_ID, method: action },
+  );
   return parseDiagnosticsPayload(raw);
 }
 
@@ -170,16 +187,6 @@ async function pairPluginDeviceOnPage(
   return parseDiagnosticsPayload(raw);
 }
 
-async function syncPluginNowOnPage(page: Page): Promise<PeerDiagnosticsSnapshot> {
-  const raw = await page.evaluate(async (id) => {
-    const win = globalThis as unknown as RendererWindowWithPlugin;
-    const plugin = win.app?.plugins?.plugins[id];
-    if (!plugin) throw new Error(`Plugin "${id}" is not loaded`);
-    return await plugin.syncNow();
-  }, SYNC_PLUGIN_ID);
-  return parseDiagnosticsPayload(raw);
-}
-
 async function updatePluginSettingsOnPage(
   page: Page,
   patch: UpdatePeerSettingsPatch,
@@ -193,6 +200,23 @@ async function updatePluginSettingsOnPage(
       return plugin.getDiagnostics();
     },
     { id: SYNC_PLUGIN_ID, nextPatch: patch },
+  );
+  return parseDiagnosticsPayload(raw);
+}
+
+async function updateSelectiveCheckoutOnPage(
+  page: Page,
+  policy: SelectiveCheckoutPolicy,
+  options?: UpdateSelectiveCheckoutOptions,
+): Promise<PeerDiagnosticsSnapshot> {
+  const raw = await page.evaluate(
+    async ({ id, nextPolicy, nextOptions }) => {
+      const win = globalThis as unknown as RendererWindowWithPlugin;
+      const plugin = win.app?.plugins?.plugins[id];
+      if (!plugin) throw new Error(`Plugin "${id}" is not loaded`);
+      return await plugin.updateSelectiveCheckout(nextPolicy, nextOptions);
+    },
+    { id: SYNC_PLUGIN_ID, nextPolicy: policy, nextOptions: options },
   );
   return parseDiagnosticsPayload(raw);
 }
@@ -230,13 +254,15 @@ export function createCdpSyncActions(params: {
   readonly getConsoleLogs: () => readonly string[];
 }): ObsidianCdpSyncActions {
   const { page, peerLabel, getConsoleLogs } = params;
-  const getDiagnostics = () => readPluginDiagnosticsOnPage(page);
+  const getDiagnostics = () => evalPluginCall(page, "getDiagnostics");
   return {
     getDiagnostics,
-    probeConnection: () => probePluginConnectionOnPage(page),
+    probeConnection: () => evalPluginCall(page, "probeConnection"),
     pairDevice: (opts) => pairPluginDeviceOnPage(page, opts),
-    syncNow: () => syncPluginNowOnPage(page),
+    syncNow: () => evalPluginCall(page, "syncNow"),
     updateSettings: (patch) => updatePluginSettingsOnPage(page, patch),
+    updateSelectiveCheckout: (policy, options) =>
+      updateSelectiveCheckoutOnPage(page, policy, options),
     waitForDiagnostics: (predicate, options = {}) =>
       pollForDiagnosticsPredicate({
         getDiagnostics,

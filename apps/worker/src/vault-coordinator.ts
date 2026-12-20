@@ -7,12 +7,17 @@ import {
   handlePairDevice,
   handleRevokeDevice,
 } from "./device-store.js";
+import { enforceClientFormatVersion, handleUpdateFormatRequirement } from "./format-routes.js";
 import { handleListDeletedFiles, handleListFileRevisions } from "./history-routes.js";
 import { errorResponse, handleHealthRequest, jsonResponse } from "./http-response.js";
 import type { WorkerEnv } from "./index.js";
 import { handleRunRetentionGc } from "./retention-gc.js";
 import { handleCommitRevision, handlePullChanges } from "./revision-store.js";
-import { initializeVaultSchema, VAULT_SCHEMA_VERSION, type VaultMetaRow } from "./vault-schema.js";
+import {
+  runVaultSchemaMigrations,
+  VAULT_SCHEMA_VERSION,
+  type VaultMetaRow,
+} from "./vault-schema.js";
 import {
   handleHibernatedWsClose,
   handleHibernatedWsMessage,
@@ -26,10 +31,11 @@ export interface VaultStatusPayload {
   readonly vaultReady: true;
   readonly schemaVersion: number;
   readonly minClientFormatVersion: number;
+  readonly compactedThroughSeq?: number;
 }
 
 const SELECT_VAULT_META_SQL = `
-  SELECT schema_version, min_client_format_version, last_vault_seq
+  SELECT schema_version, min_client_format_version, last_vault_seq, compacted_through_seq
   FROM vault_meta
   WHERE id = 1
 `;
@@ -53,7 +59,9 @@ export class VaultCoordinator extends DurableObject<WorkerEnv> {
     super(ctx, env);
     if (typeof ctx.blockConcurrencyWhile === "function" && ctx.storage?.sql) {
       void ctx.blockConcurrencyWhile(async () => {
-        initializeVaultSchema(this.ctx.storage.sql);
+        runVaultSchemaMigrations(this.ctx.storage.sql, (fn) =>
+          this.ctx.storage.transactionSync(fn),
+        );
       });
     }
   }
@@ -72,6 +80,7 @@ export class VaultCoordinator extends DurableObject<WorkerEnv> {
       vaultReady: true,
       schemaVersion: Number(row.schema_version),
       minClientFormatVersion: Number(row.min_client_format_version),
+      compactedThroughSeq: Number(row.compacted_through_seq),
     };
   }
 
@@ -121,6 +130,11 @@ export class VaultCoordinator extends DurableObject<WorkerEnv> {
         ? handleRunRetentionGc(request, this.ctx, this.env, vaultId)
         : methodNotAllowed("POST", subpath);
     }
+    if (subpath === "/format-requirement") {
+      return request.method === "POST"
+        ? handleUpdateFormatRequirement(request, this.ctx, this.env, vaultId)
+        : methodNotAllowed("POST", subpath);
+    }
     const fileRevMatch = /^\/files\/([^/]+)\/revisions$/.exec(subpath);
     if (!fileRevMatch?.[1]) return null;
     const fileId = safeDecodeSegment(fileRevMatch[1]);
@@ -166,9 +180,8 @@ export class VaultCoordinator extends DurableObject<WorkerEnv> {
 
   override async fetch(request: Request): Promise<Response> {
     const health = handleHealthRequest(request, "vault-coordinator");
-    if (health !== null) {
-      return health;
-    }
+    if (health !== null) return health;
+
     const url = new URL(request.url);
     if (url.pathname === "/v1/vault-status") {
       if (request.method !== "GET") {
@@ -179,11 +192,12 @@ export class VaultCoordinator extends DurableObject<WorkerEnv> {
       return jsonResponse(this.readVaultStatus(), 200);
     }
     if (url.pathname === "/v1/internal/auth-device") {
-      if (request.method !== "POST") {
-        return methodNotAllowed("POST", "/v1/internal/auth-device");
-      }
+      if (request.method !== "POST") return methodNotAllowed("POST", "/v1/internal/auth-device");
       const auth = await authenticateDeviceRequest(request, this.ctx.storage.sql);
-      return auth.ok ? jsonResponse({ deviceId: auth.deviceId }, 200) : auth.response;
+      if (!auth.ok) return auth.response;
+      const fmt = enforceClientFormatVersion(request, this.ctx.storage.sql);
+      if (!fmt.ok) return fmt.response;
+      return jsonResponse({ deviceId: auth.deviceId }, 200);
     }
 
     const vaultMatch = /^\/v1\/vaults\/([^/]+)(\/.*)$/.exec(url.pathname);

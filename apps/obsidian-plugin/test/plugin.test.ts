@@ -89,6 +89,7 @@ describe("obsidian-cloud-sync plugin", () => {
       lastError: null,
       enrolledDeviceId: null,
       syncState: "idle",
+      requiredClientFormatVersion: null,
       lastSyncedSeq: 0,
       trackedFileCount: 0,
       wsConnected: false,
@@ -223,6 +224,8 @@ describe("obsidian-cloud-sync plugin", () => {
     mode = "incompatible";
     const incompatibleSnap = await plugin.probeConnection();
     expect(incompatibleSnap.connectionState).toBe("incompatible");
+    expect(incompatibleSnap.syncState).toBe("upgrade_required");
+    expect(incompatibleSnap.requiredClientFormatVersion).toBe(2);
     expect(incompatibleSnap.lastHandshake).toEqual({
       compatible: false,
       reason: "client_upgrade_required",
@@ -269,6 +272,7 @@ describe("obsidian-cloud-sync plugin", () => {
       lastError: null,
       enrolledDeviceId: null,
       syncState: "idle",
+      requiredClientFormatVersion: null,
       lastSyncedSeq: 0,
       trackedFileCount: 0,
       wsConnected: false,

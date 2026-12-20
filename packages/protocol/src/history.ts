@@ -20,6 +20,7 @@ export interface ListDeletedFilesResponse {
 
 export interface RunRetentionGcRequest {
   readonly retentionDays?: number;
+  readonly compactSupersededRevisions?: boolean;
 }
 
 export interface RunRetentionGcResponse {
@@ -27,6 +28,7 @@ export interface RunRetentionGcResponse {
   readonly cutoffAt: string;
   readonly purgedRevisionCount: number;
   readonly purgedBlobCount: number;
+  readonly compactedThroughSeq?: number;
 }
 
 const RetentionDaysSchema = v.pipe(
@@ -62,6 +64,7 @@ export const ListDeletedFilesResponseSchema = v.object({
 
 export const RunRetentionGcRequestSchema = v.object({
   retentionDays: v.optional(RetentionDaysSchema),
+  compactSupersededRevisions: v.optional(v.boolean()),
 });
 
 export const RunRetentionGcResponseSchema = v.object({
@@ -69,6 +72,7 @@ export const RunRetentionGcResponseSchema = v.object({
   cutoffAt: IsoTimestampSchema,
   purgedRevisionCount: NonNegativeCountSchema,
   purgedBlobCount: NonNegativeCountSchema,
+  compactedThroughSeq: v.optional(NonNegativeCountSchema),
 });
 
 function toParseResult<T>(
@@ -114,12 +118,13 @@ export function safeParseRunRetentionGcRequest(
   if (!parsed.success) {
     return { success: false, message: formatValidationIssues(parsed.issues) };
   }
+  const { retentionDays, compactSupersededRevisions } = parsed.output;
   return {
     success: true,
-    value:
-      parsed.output.retentionDays !== undefined
-        ? { retentionDays: parsed.output.retentionDays }
-        : {},
+    value: {
+      ...(retentionDays !== undefined ? { retentionDays } : {}),
+      ...(compactSupersededRevisions !== undefined ? { compactSupersededRevisions } : {}),
+    },
   };
 }
 
@@ -130,7 +135,18 @@ export function parseRunRetentionGcRequest(input: unknown): RunRetentionGcReques
 export function safeParseRunRetentionGcResponse(
   input: unknown,
 ): ProtocolParseResult<RunRetentionGcResponse> {
-  return toParseResult(v.safeParse(RunRetentionGcResponseSchema, input));
+  const parsed = v.safeParse(RunRetentionGcResponseSchema, input);
+  if (!parsed.success) {
+    return { success: false, message: formatValidationIssues(parsed.issues) };
+  }
+  const { compactedThroughSeq, ...rest } = parsed.output;
+  return {
+    success: true,
+    value: {
+      ...rest,
+      ...(compactedThroughSeq !== undefined ? { compactedThroughSeq } : {}),
+    },
+  };
 }
 
 export function parseRunRetentionGcResponse(input: unknown): RunRetentionGcResponse {

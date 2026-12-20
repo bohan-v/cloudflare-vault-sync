@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { CreatePairingCodeResponse, RevokeDeviceResponse } from "@ocs/protocol";
@@ -98,6 +99,33 @@ function isContainerExt4Peer(peer: ObsidianPeerHandle): peer is LinuxDockerObsid
   );
 }
 
+function resolveScopedQaSecretKey(vaultId: string, requestedKey: string): string | null {
+  const cleanVaultId = vaultId.trim();
+  if (cleanVaultId.length === 0) return null;
+  let suffix: string | null = null;
+  if (requestedKey === "ocs-device-token" || requestedKey === "device-token") {
+    suffix = "device-token";
+  } else if (requestedKey === "ocs-device-id" || requestedKey === "device-id") {
+    suffix = "device-id";
+  } else if (
+    requestedKey === "ocs-vault-master-key" ||
+    requestedKey === "vault-master-key" ||
+    requestedKey === "ocs-vmk"
+  ) {
+    suffix = "vmk";
+  }
+  if (suffix === null) return null;
+  const slug =
+    cleanVaultId
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 32)
+      .replace(/-+$/g, "") || "vault";
+  const hash12 = createHash("sha256").update(cleanVaultId, "utf8").digest("hex").slice(0, 12);
+  return `ocs-v1-${slug}-${hash12}-${suffix}`;
+}
+
 export async function readQaPeerSecret(
   peer: ObsidianPeerHandle,
   secretKey: string,
@@ -122,10 +150,17 @@ export async function readQaPeerSecret(
 
     const parsed: unknown = JSON.parse(rawJsonText);
     if (typeof parsed !== "object" || parsed === null) return null;
-    const qaSecrets = (parsed as { qaSecrets?: unknown }).qaSecrets;
-    if (typeof qaSecrets !== "object" || qaSecrets === null) return null;
-    const val = (qaSecrets as Record<string, unknown>)[secretKey];
-    return typeof val === "string" && val.length > 0 ? val : null;
+    const rec = parsed as { vaultId?: unknown; qaSecrets?: unknown };
+    if (typeof rec.qaSecrets !== "object" || rec.qaSecrets === null) return null;
+    const secrets = rec.qaSecrets as Record<string, unknown>;
+    const direct = secrets[secretKey];
+    if (typeof direct === "string" && direct.length > 0) return direct;
+    if (typeof rec.vaultId === "string") {
+      const scopedKey = resolveScopedQaSecretKey(rec.vaultId, secretKey);
+      const scopedVal = scopedKey !== null ? secrets[scopedKey] : undefined;
+      if (typeof scopedVal === "string" && scopedVal.length > 0) return scopedVal;
+    }
+    return null;
   } catch {
     return null;
   }

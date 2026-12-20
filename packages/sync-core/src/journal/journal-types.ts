@@ -1,8 +1,91 @@
 import type { CommitRevisionRequest, RevisionOp, WireRevisionRecord } from "@ocs/protocol";
+import type { SelectiveCheckoutPolicy } from "../checkout/selective-checkout.js";
 import type { PreservedConflictRecord } from "../conflict/conflict-namer.js";
+import type { VaultMasterKey } from "../crypto/keys.js";
 import { SyncApiError } from "../enrollment-client.js";
-import type { SyncStateSnapshot, TrackedFileState } from "../ports.js";
+import { SYNC_STATE_SCHEMA_VERSION } from "../migrations/state-migrations.js";
+import type {
+  Clock,
+  HttpTransport,
+  SyncStateSnapshot,
+  SyncStateStore,
+  TrackedFileState,
+  VaultStorage,
+} from "../ports.js";
+import type { EchoGuard } from "../revision-metadata.js";
+import type { BulkDeletePauseInfo, BulkDeleteThreshold } from "../safety/bulk-delete-guard.js";
 import { generateOpaqueSyncId, type ResolvedBlobRef } from "../sync-blob-transfer.js";
+import type { PullSummary, SyncConflict } from "../sync-pull.js";
+import type { PushSummary } from "../sync-push.js";
+
+export interface SyncEngineOptions {
+  readonly serverUrl: string;
+  readonly vaultId: string;
+  readonly deviceToken: string;
+  readonly deviceId?: string;
+  readonly clientFormatVersion?: number;
+  readonly selectiveCheckout?: SelectiveCheckoutPolicy;
+  readonly vaultMasterKey: VaultMasterKey;
+  readonly vaultStorage: VaultStorage;
+  readonly stateStore?: SyncStateStore;
+  readonly echoGuard?: EchoGuard;
+  readonly clock?: Clock;
+  readonly bulkDeleteThreshold?: BulkDeleteThreshold;
+  readonly transport?: HttpTransport;
+  readonly customConfigDir?: string;
+}
+
+export interface SyncCycleResult {
+  readonly pulledUpserts: number;
+  readonly pulledDeletes: number;
+  readonly pushedUpserts: number;
+  readonly pushedDeletes: number;
+  readonly uploadedBlobs: number;
+  readonly deduplicatedBlobs: number;
+  readonly replayedCommits: number;
+  readonly conflicts: readonly SyncConflict[];
+  readonly preservedConflicts: readonly PreservedConflictRecord[];
+  readonly preservedConflictCount: number;
+  readonly journalDepth: number;
+  readonly bulkDeletePaused: BulkDeletePauseInfo | null;
+  readonly lastSyncedSeq: number;
+  readonly trackedFileCount: number;
+}
+
+export function buildSyncCycleResult(params: {
+  readonly replayed: {
+    readonly pushedUpserts: number;
+    readonly pushedDeletes: number;
+    readonly replayedCount: number;
+  };
+  readonly pull1: PullSummary;
+  readonly push1: PushSummary;
+  readonly pull2: PullSummary | null;
+  readonly push2: PushSummary | null;
+  readonly finalState: SyncStateSnapshot;
+}): SyncCycleResult {
+  const { replayed, pull1, push1, pull2, push2, finalState } = params;
+  return {
+    pulledUpserts: pull1.appliedUpserts + (pull2?.appliedUpserts ?? 0),
+    pulledDeletes: pull1.appliedDeletes + (pull2?.appliedDeletes ?? 0),
+    pushedUpserts: replayed.pushedUpserts + push1.pushedUpserts + (push2?.pushedUpserts ?? 0),
+    pushedDeletes: replayed.pushedDeletes + push1.pushedDeletes + (push2?.pushedDeletes ?? 0),
+    uploadedBlobs: push1.uploadedBlobs + (push2?.uploadedBlobs ?? 0),
+    deduplicatedBlobs: push1.deduplicatedBlobs + (push2?.deduplicatedBlobs ?? 0),
+    replayedCommits: replayed.replayedCount + push1.replayedCommits + (push2?.replayedCommits ?? 0),
+    conflicts: [...pull1.conflicts, ...push1.conflicts, ...(pull2?.conflicts ?? [])],
+    preservedConflicts: [...pull1.preservedConflicts, ...(pull2?.preservedConflicts ?? [])],
+    preservedConflictCount: finalState.preservedConflictCount ?? 0,
+    journalDepth: (finalState.pendingJournalEntries ?? []).length,
+    bulkDeletePaused:
+      pull2?.bulkDeletePaused ??
+      push2?.bulkDeletePaused ??
+      push1.bulkDeletePaused ??
+      pull1.bulkDeletePaused,
+    lastSyncedSeq: finalState.lastSyncedSeq,
+    trackedFileCount: Object.keys(finalState.filesByPath).length,
+  };
+}
 
 export type JournalEntryStage = "queued" | "blob_uploaded" | "committing";
 
@@ -34,12 +117,33 @@ export interface MutableJournalPushState {
   filesByPath: Record<string, TrackedFileState>;
   fileRevsById: Record<string, number>;
   pendingRemoteRecords: Record<string, WireRevisionRecord>;
+  deferredRemoteRecords: Record<string, WireRevisionRecord>;
   pendingJournalEntries: PendingJournalEntry[];
   readonly preservedConflictCount: number;
   readonly recentConflicts: readonly PreservedConflictRecord[];
   readonly pausedInboundDeleteIds: readonly string[];
   outboundBulkDeletePaused: boolean;
   needsCatchUpPull: boolean;
+}
+
+export function createMutableJournalPushState(
+  vaultId: string,
+  loaded: SyncStateSnapshot,
+): MutableJournalPushState {
+  return {
+    vaultId,
+    lastSyncedSeq: loaded.lastSyncedSeq,
+    filesByPath: { ...loaded.filesByPath },
+    fileRevsById: { ...loaded.fileRevsById },
+    pendingRemoteRecords: { ...(loaded.pendingRemoteRecords ?? {}) },
+    deferredRemoteRecords: { ...(loaded.deferredRemoteRecords ?? {}) },
+    pendingJournalEntries: (loaded.pendingJournalEntries ?? []).map((e) => ({ ...e })),
+    preservedConflictCount: loaded.preservedConflictCount ?? 0,
+    recentConflicts: (loaded.recentConflicts ?? []).map((c) => ({ ...c })),
+    pausedInboundDeleteIds: [...(loaded.pausedInboundDeleteIds ?? [])],
+    outboundBulkDeletePaused: loaded.outboundBulkDeletePaused ?? false,
+    needsCatchUpPull: false,
+  };
 }
 
 export function isPurgedRemoteFileError(err: unknown, expectedBaseRev: number): boolean {
@@ -57,11 +161,13 @@ export function cloneJournalEntry(entry: PendingJournalEntry): PendingJournalEnt
 
 export function snapshotFromJournalPushState(state: MutableJournalPushState): SyncStateSnapshot {
   return {
+    stateSchemaVersion: SYNC_STATE_SCHEMA_VERSION,
     vaultId: state.vaultId,
     lastSyncedSeq: state.lastSyncedSeq,
     filesByPath: { ...state.filesByPath },
     fileRevsById: { ...state.fileRevsById },
     pendingRemoteRecords: { ...state.pendingRemoteRecords },
+    deferredRemoteRecords: { ...state.deferredRemoteRecords },
     pendingJournalEntries: state.pendingJournalEntries.map((e) => ({ ...e })),
     preservedConflictCount: state.preservedConflictCount,
     recentConflicts: state.recentConflicts.map((c) => ({ ...c })),

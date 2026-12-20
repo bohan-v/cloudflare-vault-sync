@@ -5,7 +5,7 @@ import {
   type VaultStorage,
   type VaultWriteOptions,
 } from "@ocs/sync-core";
-import type { DataAdapter, EventRef, TAbstractFile, Vault } from "obsidian";
+import type { App, DataAdapter, EventRef, TAbstractFile, Vault } from "obsidian";
 
 function sliceExactArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   const normalized = toArrayBufferBytes(bytes);
@@ -169,5 +169,29 @@ export function attachVaultMutationListeners(
         offref.call(vault, ref);
       }
     }
+  };
+}
+
+export function resolvePluginVaultStorage(
+  app: App | undefined,
+  override?: VaultStorage,
+): { readonly vaultStorage: VaultStorage; readonly customConfigDir: string } {
+  const vault = (app as { vault?: App["vault"] } | undefined)?.vault;
+  const customConfigDir = vault?.configDir || ".obsidian";
+  if (override) {
+    return { vaultStorage: override, customConfigDir };
+  }
+  if (vault?.adapter) {
+    return { vaultStorage: new ObsidianVaultStorageAdapter(vault), customConfigDir };
+  }
+  return {
+    customConfigDir,
+    vaultStorage: {
+      listFiles: async () => [],
+      stat: async () => null,
+      readBinary: async () => new Uint8Array(0),
+      writeBinary: async () => undefined,
+      remove: async () => undefined,
+    },
   };
 }

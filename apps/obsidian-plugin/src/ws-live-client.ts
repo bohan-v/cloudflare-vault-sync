@@ -1,4 +1,8 @@
-import { safeParseWsServerFrame, WS_CLOSE_DEVICE_REVOKED } from "@ocs/protocol";
+import {
+  safeParseWsServerFrame,
+  WS_CLOSE_DEVICE_REVOKED,
+  WS_CLOSE_UPGRADE_REQUIRED,
+} from "@ocs/protocol";
 import {
   type HttpTransport,
   issueWsTicket,
@@ -42,12 +46,14 @@ export interface WsLiveClientOptions {
   readonly serverUrl: string;
   readonly vaultId: string;
   readonly deviceToken: string;
+  readonly clientFormatVersion?: number;
   readonly transport?: HttpTransport;
   readonly webSocketFactory?: WebSocketFactory;
   readonly timers?: SchedulerTimerHost;
   readonly onVaultChanged: (vaultSeq: number) => void;
   readonly onConnectionChange: (connected: boolean) => void;
   readonly onRevoked: (reason: string) => void;
+  readonly onUpgradeRequired?: (minVersion: number | null, reason: string) => void;
 }
 
 export class WsLiveClient {
@@ -73,10 +79,7 @@ export class WsLiveClient {
   }
 
   start(): void {
-    if (this.closed) {
-      return;
-    }
-    void this.connectOnce();
+    if (!this.closed) void this.connectOnce();
   }
 
   close(): void {
@@ -100,37 +103,47 @@ export class WsLiveClient {
     }
   }
 
-  private async connectOnce(): Promise<void> {
-    if (this.closed || this.connectInFlight || this.activeSocket !== null) {
+  private handleTicketFailure(err: unknown): void {
+    if (this.closed) return;
+    if (err instanceof SyncApiError && err.isRevoked) {
+      this.closed = true;
+      this.options.onRevoked(err.message);
       return;
     }
+    if (err instanceof SyncApiError && err.isUpgradeRequired) {
+      this.closed = true;
+      this.options.onUpgradeRequired?.(err.minClientFormatVersion ?? null, err.message);
+      return;
+    }
+    this.scheduleReconnect();
+  }
+
+  private async connectOnce(): Promise<void> {
+    if (this.closed || this.connectInFlight || this.activeSocket !== null) return;
     this.connectInFlight = true;
     try {
       const ticketRes = await issueWsTicket({
         serverUrl: this.options.serverUrl,
         vaultId: this.options.vaultId,
         deviceToken: this.options.deviceToken,
+        ...(this.options.clientFormatVersion !== undefined
+          ? { clientFormatVersion: this.options.clientFormatVersion }
+          : {}),
         ...(this.options.transport ? { transport: this.options.transport } : {}),
       });
-      if (this.closed) {
-        return;
+      if (this.closed) return;
+      const wsQuery: Record<string, string> = { ticket: ticketRes.ticket };
+      if (this.options.clientFormatVersion !== undefined) {
+        wsQuery.cfv = String(this.options.clientFormatVersion);
       }
       const wsUrl = resolveServerWsUrl(
         this.options.serverUrl,
         `/v1/vaults/${encodeURIComponent(this.options.vaultId)}/ws`,
-        { ticket: ticketRes.ticket },
+        wsQuery,
       );
       this.attachSocket(this.createWs(wsUrl));
     } catch (err) {
-      if (this.closed) {
-        return;
-      }
-      if (err instanceof SyncApiError && err.isRevoked) {
-        this.closed = true;
-        this.options.onRevoked(err.message);
-        return;
-      }
-      this.scheduleReconnect();
+      this.handleTicketFailure(err);
     } finally {
       this.connectInFlight = false;
     }
@@ -150,34 +163,34 @@ export class WsLiveClient {
       }
     });
     ws.addEventListener("message", (ev) => {
-      if (this.closed || this.activeSocket !== ws) return;
-      this.handleIncomingFrame(ev.data);
+      if (!this.closed && this.activeSocket === ws) this.handleIncomingFrame(ev.data);
     });
-    ws.addEventListener("close", (ev) => {
-      if (this.activeSocket === ws) {
-        this.activeSocket = null;
-      }
-      if (this.connected) {
-        this.connected = false;
-        this.options.onConnectionChange(false);
-      }
-      if (this.closed) return;
-      if (ev.code === WS_CLOSE_DEVICE_REVOKED) {
-        this.closed = true;
-        this.options.onRevoked(ev.reason || "Device access has been revoked");
-        return;
-      }
-      this.scheduleReconnect();
-    });
-    ws.addEventListener("error", () => {
-      // Handled by subsequent close event.
-    });
+    ws.addEventListener("close", (ev) => this.handleSocketClosed(ws, ev));
+    ws.addEventListener("error", () => undefined);
+  }
+
+  private handleSocketClosed(ws: WebSocketLike, ev: WebSocketCloseEventLike): void {
+    if (this.activeSocket === ws) this.activeSocket = null;
+    if (this.connected) {
+      this.connected = false;
+      this.options.onConnectionChange(false);
+    }
+    if (this.closed) return;
+    if (ev.code === WS_CLOSE_DEVICE_REVOKED) {
+      this.closed = true;
+      this.options.onRevoked(ev.reason || "Device access has been revoked");
+      return;
+    }
+    if (ev.code === WS_CLOSE_UPGRADE_REQUIRED) {
+      this.closed = true;
+      this.options.onUpgradeRequired?.(null, ev.reason || "Plugin upgrade required");
+      return;
+    }
+    this.scheduleReconnect();
   }
 
   private handleIncomingFrame(rawData: unknown): void {
-    if (typeof rawData !== "string") {
-      return;
-    }
+    if (typeof rawData !== "string") return;
     let parsedJson: unknown;
     try {
       parsedJson = JSON.parse(rawData);
@@ -185,16 +198,11 @@ export class WsLiveClient {
       return;
     }
     const frame = safeParseWsServerFrame(parsedJson);
-    if (!frame.success) {
-      return;
-    }
-    this.options.onVaultChanged(frame.value.vaultSeq);
+    if (frame.success) this.options.onVaultChanged(frame.value.vaultSeq);
   }
 
   private scheduleReconnect(): void {
-    if (this.closed || this.reconnectTimer !== null) {
-      return;
-    }
+    if (this.closed || this.reconnectTimer !== null) return;
     const backoff = Math.min(
       MAX_RECONNECT_DELAY_MS,
       INITIAL_RECONNECT_DELAY_MS * 2 ** Math.min(this.reconnectAttempt, 6),

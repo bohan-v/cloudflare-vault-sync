@@ -68,6 +68,28 @@ export {
   safeParseErrorEnvelope,
 } from "./errors.js";
 export {
+  CLIENT_FORMAT_VERSION_HEADER,
+  type ClientUpgradeRequiredEnvelope,
+  ClientUpgradeRequiredEnvelopeSchema,
+  createClientUpgradeRequiredEnvelope,
+  LEGACY_ABSENT_FORMAT_VERSION,
+  parseClientFormatVersionHeader,
+  parseClientUpgradeRequiredEnvelope,
+  parseUpdateFormatRequirementRequest,
+  parseUpdateFormatRequirementResponse,
+  RECONCILE_MODES,
+  type ReconcileMode,
+  ReconcileModeSchema,
+  safeParseClientUpgradeRequiredEnvelope,
+  safeParseUpdateFormatRequirementRequest,
+  safeParseUpdateFormatRequirementResponse,
+  type UpdateFormatRequirementRequest,
+  UpdateFormatRequirementRequestSchema,
+  type UpdateFormatRequirementResponse,
+  UpdateFormatRequirementResponseSchema,
+  WS_CLOSE_UPGRADE_REQUIRED,
+} from "./format-policy.js";
+export {
   type EvaluateHandshakeOptions,
   evaluateHandshake,
   HANDSHAKE_INCOMPATIBLE_REASONS,

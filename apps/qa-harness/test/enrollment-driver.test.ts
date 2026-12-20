@@ -64,6 +64,7 @@ function createFakeEnrollingPeer(
     lastError: null,
     enrolledDeviceId,
     syncState: "idle",
+    requiredClientFormatVersion: null,
     lastSyncedSeq: 0,
     trackedFileCount: 0,
     wsConnected,
@@ -114,6 +115,7 @@ function createFakeEnrollingPeer(
       if (patch.vaultId !== undefined) vaultId = patch.vaultId;
       return currentDiag();
     },
+    updateSelectiveCheckout: async () => currentDiag(),
     waitForDiagnostics: async (pred) => {
       const d = currentDiag();
       if (!pred(d)) throw new Error("Predicate did not match");
@@ -184,6 +186,24 @@ describe("enrollment-driver & cdp-sync-actions", () => {
     });
     expect(paused.syncState).toBe("bulk_delete_paused");
     expect(paused.pendingBulkDeleteCount).toBe(12);
+    expect(paused.requiredClientFormatVersion).toBeNull();
+
+    const upgradePaused = parseDiagnosticsPayload({
+      ...valid,
+      connectionState: "incompatible",
+      syncState: "upgrade_required",
+      requiredClientFormatVersion: 2,
+      wsConnected: false,
+    });
+    expect(upgradePaused.syncState).toBe("upgrade_required");
+    expect(upgradePaused.requiredClientFormatVersion).toBe(2);
+
+    expect(() =>
+      parseDiagnosticsPayload({
+        ...valid,
+        requiredClientFormatVersion: 0,
+      }),
+    ).toThrow(/Malformed plugin diagnostics snapshot/);
 
     expect(() =>
       parseDiagnosticsPayload({

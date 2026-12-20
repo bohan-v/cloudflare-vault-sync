@@ -6,6 +6,7 @@ import { commitRevision } from "../sync-api-client.js";
 import { type BlobTransferEndpoint, generateOpaqueSyncId } from "../sync-blob-transfer.js";
 import {
   advanceSeqOnCommit,
+  createMutableJournalPushState,
   dropJournalEntries,
   isPurgedRemoteFileError,
   type MutableJournalPushState,
@@ -244,19 +245,7 @@ export async function replayCommittingJournalEntries(params: {
   );
   if (candidates.length === 0) return { pushedUpserts: 0, pushedDeletes: 0, replayedCount: 0 };
 
-  const state: MutableJournalPushState = {
-    vaultId: endpoint.vaultId,
-    lastSyncedSeq: loaded.lastSyncedSeq,
-    filesByPath: { ...loaded.filesByPath },
-    fileRevsById: { ...loaded.fileRevsById },
-    pendingRemoteRecords: { ...(loaded.pendingRemoteRecords ?? {}) },
-    pendingJournalEntries: (loaded.pendingJournalEntries ?? []).map((e) => ({ ...e })),
-    preservedConflictCount: loaded.preservedConflictCount ?? 0,
-    recentConflicts: (loaded.recentConflicts ?? []).map((c) => ({ ...c })),
-    pausedInboundDeleteIds: [...(loaded.pausedInboundDeleteIds ?? [])],
-    outboundBulkDeletePaused: loaded.outboundBulkDeletePaused ?? false,
-    needsCatchUpPull: false,
-  };
+  const state = createMutableJournalPushState(endpoint.vaultId, loaded);
   let [pushedUpserts, pushedDeletes, replayedCount] = [0, 0, 0];
   for (const rawEntry of candidates) {
     const res = await replaySingleCommittingEntry({

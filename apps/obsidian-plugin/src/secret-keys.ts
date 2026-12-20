@@ -1,7 +1,6 @@
 import type { DevicePlatform } from "@ocs/protocol";
 import {
   decodeVaultMasterKey,
-  encodeVaultMasterKey,
   generateVaultMasterKey,
   type HttpTransport,
   pairDevice,
@@ -9,98 +8,54 @@ import {
   type VaultMasterKey,
 } from "@ocs/sync-core";
 import { Platform } from "obsidian";
+import {
+  deriveVaultScopedSecretKeys,
+  readScopedOrLegacyDeviceId,
+  readScopedOrLegacySyncCredentials,
+  readScopedOrLegacyVaultMasterKey,
+  SECRET_KEY_BOUND_VAULT_ID,
+  SECRET_KEY_DEVICE_ID,
+  SECRET_KEY_DEVICE_TOKEN,
+  SECRET_KEY_VAULT_MASTER_KEY,
+  type StoredSyncCredentials,
+  sanitizeVaultSecretSlug,
+  saveVaultScopedCredentials,
+  type VaultScopedSecretKeys,
+} from "./vault-secret-scope.js";
 
-export const SECRET_KEY_DEVICE_TOKEN = "ocs-device-token" as const;
-export const SECRET_KEY_DEVICE_ID = "ocs-device-id" as const;
-export const SECRET_KEY_VAULT_MASTER_KEY = "ocs-vault-master-key" as const;
-export const SECRET_KEY_BOUND_VAULT_ID = "ocs-vault-id" as const;
+export {
+  deriveVaultScopedSecretKeys,
+  SECRET_KEY_BOUND_VAULT_ID,
+  SECRET_KEY_DEVICE_ID,
+  SECRET_KEY_DEVICE_TOKEN,
+  SECRET_KEY_VAULT_MASTER_KEY,
+  type StoredSyncCredentials,
+  sanitizeVaultSecretSlug,
+  type VaultScopedSecretKeys,
+};
 
-const DEVICE_TOKEN_ALIASES: readonly string[] = [SECRET_KEY_DEVICE_TOKEN, "device-token"];
-const DEVICE_ID_ALIASES: readonly string[] = [SECRET_KEY_DEVICE_ID, "device-id"];
-const VMK_ALIASES: readonly string[] = [SECRET_KEY_VAULT_MASTER_KEY, "vault-master-key", "ocs-vmk"];
-
-export interface StoredSyncCredentials {
-  readonly deviceToken: string;
-  readonly deviceId: string | null;
-  readonly vaultMasterKey: Uint8Array<ArrayBuffer>;
-}
-
-async function getFirstPresentSecret(
-  store: SecretStore,
-  keys: readonly string[],
-): Promise<string | null> {
-  for (const key of keys) {
-    const val = await store.getSecret(key);
-    if (val !== null && val.trim().length > 0) {
-      return val.trim();
-    }
-  }
-  return null;
-}
-
-async function matchesExpectedVault(
-  store: SecretStore,
-  expectedVaultId?: string,
-): Promise<boolean> {
-  if (expectedVaultId === undefined) return true;
-  const boundVault = await store.getSecret(SECRET_KEY_BOUND_VAULT_ID);
-  if (boundVault === null || boundVault.trim().length === 0) return true;
-  return boundVault.trim() === expectedVaultId.trim();
-}
-
-export async function readStoredDeviceId(
+export function readStoredDeviceId(
   store: SecretStore,
   expectedVaultId?: string,
 ): Promise<string | null> {
-  if (!(await matchesExpectedVault(store, expectedVaultId))) {
-    return null;
-  }
-  return getFirstPresentSecret(store, DEVICE_ID_ALIASES);
+  return readScopedOrLegacyDeviceId(store, expectedVaultId);
 }
 
-export async function readStoredVaultMasterKey(
+export function readStoredVaultMasterKey(
   store: SecretStore,
   expectedVaultId?: string,
 ): Promise<Uint8Array<ArrayBuffer> | null> {
-  if (!(await matchesExpectedVault(store, expectedVaultId))) {
-    return null;
-  }
-  const rawVmk = await getFirstPresentSecret(store, VMK_ALIASES);
-  if (rawVmk === null) {
-    return null;
-  }
-  try {
-    return decodeVaultMasterKey(rawVmk);
-  } catch {
-    return null;
-  }
+  return readScopedOrLegacyVaultMasterKey(store, expectedVaultId);
 }
 
-export async function readStoredSyncCredentials(
+export function readStoredSyncCredentials(
   store: SecretStore,
   expectedVaultId?: string,
 ): Promise<StoredSyncCredentials | null> {
-  if (!(await matchesExpectedVault(store, expectedVaultId))) {
-    return null;
-  }
-  const [deviceToken, deviceId, rawVmk] = await Promise.all([
-    getFirstPresentSecret(store, DEVICE_TOKEN_ALIASES),
-    getFirstPresentSecret(store, DEVICE_ID_ALIASES),
-    getFirstPresentSecret(store, VMK_ALIASES),
-  ]);
-  if (deviceToken === null || rawVmk === null) {
-    return null;
-  }
-  let vaultMasterKey: Uint8Array<ArrayBuffer>;
-  try {
-    vaultMasterKey = decodeVaultMasterKey(rawVmk);
-  } catch {
-    return null;
-  }
-  return { deviceToken, deviceId, vaultMasterKey };
+  return readScopedOrLegacySyncCredentials(store, expectedVaultId);
 }
 
-export async function saveStoredSyncCredentials(
+export function saveStoredSyncCredentials(
   store: SecretStore,
   credentials: {
     readonly deviceToken: string;
@@ -109,13 +64,12 @@ export async function saveStoredSyncCredentials(
     readonly vaultId?: string;
   },
 ): Promise<void> {
-  const encodedVmk = encodeVaultMasterKey(credentials.vaultMasterKey);
-  await store.setSecret(SECRET_KEY_DEVICE_TOKEN, credentials.deviceToken);
-  await store.setSecret(SECRET_KEY_DEVICE_ID, credentials.deviceId);
-  await store.setSecret(SECRET_KEY_VAULT_MASTER_KEY, encodedVmk);
-  if (credentials.vaultId !== undefined && credentials.vaultId.trim().length > 0) {
-    await store.setSecret(SECRET_KEY_BOUND_VAULT_ID, credentials.vaultId.trim());
-  }
+  return saveVaultScopedCredentials(store, credentials);
+}
+
+export interface PairDeviceOptions {
+  readonly pairingCode: string;
+  readonly vaultMasterKeyBase64Url?: string;
 }
 
 export async function requestPairingTokensForDevice(params: {
@@ -145,6 +99,67 @@ export async function requestPairingTokensForDevice(params: {
   return { deviceToken: paired.deviceToken, deviceId: paired.deviceId, vaultMasterKey };
 }
 
+export async function loadInitialVaultCredentials(params: {
+  readonly getSecretStore: () => SecretStore;
+  readonly serverUrl: string;
+  readonly vaultId: string;
+}): Promise<{
+  readonly enrolledDeviceId: string | null;
+  readonly creds: StoredSyncCredentials | null;
+} | null> {
+  let store: SecretStore;
+  let enrolledDeviceId: string | null = null;
+  try {
+    store = params.getSecretStore();
+    enrolledDeviceId = await readStoredDeviceId(store, params.vaultId || undefined);
+  } catch {
+    return null;
+  }
+  if (!params.serverUrl || !params.vaultId) {
+    return { enrolledDeviceId, creds: null };
+  }
+  const creds = await readStoredSyncCredentials(store, params.vaultId);
+  return {
+    enrolledDeviceId: creds?.deviceId ?? enrolledDeviceId,
+    creds,
+  };
+}
+
+export async function enrollAndSaveVaultCredentials(params: {
+  readonly store: SecretStore;
+  readonly serverUrl: string;
+  readonly vaultId: string;
+  readonly deviceLabel: string;
+  readonly pairingCode: string;
+  readonly vaultMasterKeyBase64Url?: string;
+  readonly transport?: HttpTransport;
+}): Promise<{
+  readonly deviceToken: string;
+  readonly deviceId: string;
+  readonly vaultMasterKey: Uint8Array<ArrayBuffer>;
+}> {
+  const enrolled = await requestPairingTokensForDevice(params);
+  await saveStoredSyncCredentials(params.store, { ...enrolled, vaultId: params.vaultId });
+  return enrolled;
+}
+
+export async function readReadySessionTarget(params: {
+  readonly getSecretStore: () => SecretStore;
+  readonly serverUrl: string;
+  readonly vaultId: string;
+}): Promise<{
+  readonly cleanUrl: string;
+  readonly cleanVault: string;
+  readonly creds: StoredSyncCredentials;
+} | null> {
+  const [cleanUrl, cleanVault] = [params.serverUrl.trim(), params.vaultId.trim()];
+  if (!cleanUrl || !cleanVault) return null;
+  const creds = await readStoredSyncCredentials(params.getSecretStore(), cleanVault).catch(
+    () => null,
+  );
+  return creds ? { cleanUrl, cleanVault, creds } : null;
+}
+
 export function detectObsidianPlatform(): DevicePlatform {
   const p = Platform as
     | {
@@ -155,9 +170,7 @@ export function detectObsidianPlatform(): DevicePlatform {
         readonly isLinux?: boolean;
       }
     | undefined;
-  if (!p) {
-    return "unknown";
-  }
+  if (!p) return "unknown";
   if (p.isIosApp) return "ios";
   if (p.isAndroidApp) return "android";
   if (p.isMacOS) return "macos";

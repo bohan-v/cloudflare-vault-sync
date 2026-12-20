@@ -41,6 +41,7 @@ export interface PluginRecoveryServiceOptions {
   readonly syncNow: () => Promise<PluginDiagnosticsSnapshot>;
   readonly getDiagnostics: () => PluginDiagnosticsSnapshot;
   readonly onLocalFilesRestored: () => void;
+  readonly clientFormatVersion?: number;
   readonly vaultStorage?: VaultStorage;
   readonly transport?: HttpTransport;
   readonly clock?: Clock;
@@ -98,6 +99,9 @@ export class PluginRecoveryService {
     return listFileRevisions({
       ...creds,
       fileId,
+      ...(this.opts.clientFormatVersion !== undefined
+        ? { clientFormatVersion: this.opts.clientFormatVersion }
+        : {}),
       ...(this.opts.transport ? { transport: this.opts.transport } : {}),
     });
   }
@@ -109,6 +113,9 @@ export class PluginRecoveryService {
     return listDeletedFiles({
       ...creds,
       ...(options?.retentionDays !== undefined ? { retentionDays: options.retentionDays } : {}),
+      ...(this.opts.clientFormatVersion !== undefined
+        ? { clientFormatVersion: this.opts.clientFormatVersion }
+        : {}),
       ...(this.opts.transport ? { transport: this.opts.transport } : {}),
     });
   }
@@ -129,6 +136,9 @@ export class PluginRecoveryService {
       fileId: options.fileId,
       fileRev: options.fileRev,
       ...(options.targetPath !== undefined ? { targetPath: options.targetPath } : {}),
+      ...(this.opts.clientFormatVersion !== undefined
+        ? { clientFormatVersion: this.opts.clientFormatVersion }
+        : {}),
       ...(this.opts.clock ? { clock: this.opts.clock } : {}),
       ...(this.opts.transport ? { transport: this.opts.transport } : {}),
     });

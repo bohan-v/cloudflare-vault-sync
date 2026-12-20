@@ -11,6 +11,7 @@ import {
 } from "@ocs/protocol";
 import { deriveVaultSubkeys, type VaultMasterKey, type VaultSubkeys } from "../crypto/keys.js";
 import { requestValidatedJson } from "../enrollment-client.js";
+import { buildClientFormatHeaders } from "../migrations/upgrade-guard.js";
 import type { HttpTransport } from "../ports.js";
 import { decryptRevisionMetadata, type RevisionMetadataEnvelope } from "../revision-metadata.js";
 import { resolveServerHttpUrl } from "../server-url.js";
@@ -46,6 +47,7 @@ export interface HistoryEndpointAuth {
   readonly serverUrl: string;
   readonly vaultId: string;
   readonly deviceToken: string;
+  readonly clientFormatVersion?: number;
   readonly vaultMasterKey?: VaultMasterKey;
   readonly subkeys?: VaultSubkeys;
   readonly transport?: HttpTransport;
@@ -99,7 +101,11 @@ export async function fetchWireFileRevisions(
   return requestValidatedJson({
     url,
     method: "GET",
-    headers: { accept: "application/json", authorization: `Bearer ${auth.deviceToken}` },
+    headers: {
+      accept: "application/json",
+      authorization: `Bearer ${auth.deviceToken}`,
+      ...buildClientFormatHeaders(auth.clientFormatVersion),
+    },
     ...(auth.signal ? { signal: auth.signal } : {}),
     ...(auth.transport ? { transport: auth.transport } : {}),
     label: "listFileRevisions",
@@ -143,7 +149,11 @@ export async function listDeletedFiles(
   const wire: ListDeletedFilesResponse = await requestValidatedJson({
     url,
     method: "GET",
-    headers: { accept: "application/json", authorization: `Bearer ${options.deviceToken}` },
+    headers: {
+      accept: "application/json",
+      authorization: `Bearer ${options.deviceToken}`,
+      ...buildClientFormatHeaders(options.clientFormatVersion),
+    },
     ...(options.signal ? { signal: options.signal } : {}),
     ...(options.transport ? { transport: options.transport } : {}),
     label: "listDeletedFiles",
@@ -183,6 +193,7 @@ export interface RunRetentionGcClientOptions {
   readonly vaultId: string;
   readonly authToken: string;
   readonly retentionDays?: number;
+  readonly compactSupersededRevisions?: boolean;
   readonly transport?: HttpTransport;
   readonly signal?: AbortSignal;
 }
@@ -194,6 +205,12 @@ export async function runRetentionGc(
     options.serverUrl,
     `/v1/vaults/${encodeURIComponent(options.vaultId)}/maintenance/gc`,
   );
+  const bodyObj = {
+    ...(options.retentionDays !== undefined ? { retentionDays: options.retentionDays } : {}),
+    ...(options.compactSupersededRevisions !== undefined
+      ? { compactSupersededRevisions: options.compactSupersededRevisions }
+      : {}),
+  };
   return requestValidatedJson({
     url,
     method: "POST",
@@ -202,10 +219,7 @@ export async function runRetentionGc(
       accept: "application/json",
       authorization: `Bearer ${options.authToken}`,
     },
-    body:
-      options.retentionDays !== undefined
-        ? JSON.stringify({ retentionDays: options.retentionDays })
-        : "{}",
+    body: JSON.stringify(bodyObj),
     ...(options.signal ? { signal: options.signal } : {}),
     ...(options.transport ? { transport: options.transport } : {}),
     label: "runRetentionGc",

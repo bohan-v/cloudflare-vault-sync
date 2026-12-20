@@ -60,6 +60,7 @@ export const VaultIdSchema = v.pipe(
     /^[A-Za-z0-9._-]{1,128}$/,
     "vaultId must be 1..128 ASCII alphanumeric, '.', '_', or '-' characters",
   ),
+  v.check((id) => id !== "." && id !== "..", "vaultId must not be '.' or '..'"),
 );
 
 export const OpaqueIdSchema = (fieldLabel: string, maxLen = 128) =>

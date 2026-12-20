@@ -253,6 +253,7 @@ export async function fetchAndVerifyRemotePlaintext(params: {
   readonly serverUrl: string;
   readonly vaultId: string;
   readonly deviceToken: string;
+  readonly clientFormatVersion?: number;
   readonly subkeys: VaultSubkeys;
   readonly transport?: HttpTransport;
   readonly signal?: AbortSignal;
@@ -271,6 +272,9 @@ export async function fetchAndVerifyRemotePlaintext(params: {
     vaultId,
     deviceToken,
     blobId: record.blobId,
+    ...(params.clientFormatVersion !== undefined
+      ? { clientFormatVersion: params.clientFormatVersion }
+      : {}),
     ...(transport ? { transport } : {}),
     ...(signal ? { signal } : {}),
   });

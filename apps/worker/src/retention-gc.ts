@@ -6,6 +6,7 @@ import {
 import { authorizeAdminOrDevice, parseOptionalJsonBody } from "./device-auth.js";
 import { errorResponse, jsonResponse } from "./http-response.js";
 import type { WorkerEnv } from "./index.js";
+import { readCompactedThroughSeq } from "./vault-schema.js";
 
 const MS_PER_DAY = 86_400_000;
 const R2_DELETE_BATCH_SIZE = 500;
@@ -18,6 +19,7 @@ type FileHeadGcRow = {
 };
 
 type CandidateRevisionGcRow = {
+  vault_seq: number;
   file_rev: number;
   committed_at: string;
 };
@@ -27,15 +29,22 @@ function isTimestampExpired(isoTimestamp: string, cutoffMs: number): boolean {
   return Number.isFinite(parsed) && parsed <= cutoffMs;
 }
 
-function purgeEntireExpiredDeletedFile(sql: SqlStorage, fileId: string): number {
-  const countRow = sql
-    .exec<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM revisions WHERE file_id = ?", fileId)
+function purgeEntireExpiredDeletedFile(
+  sql: SqlStorage,
+  fileId: string,
+): { readonly purged: number; readonly maxSeq: number } {
+  const row = sql
+    .exec<{ cnt: number; max_seq: number | null }>(
+      "SELECT COUNT(*) AS cnt, MAX(vault_seq) AS max_seq FROM revisions WHERE file_id = ?",
+      fileId,
+    )
     .one();
-  const count = Number(countRow.cnt);
+  const count = Number(row.cnt);
+  const maxSeq = row.max_seq === null ? 0 : Number(row.max_seq);
   sql.exec("DELETE FROM revisions WHERE file_id = ?", fileId);
   sql.exec("DELETE FROM idempotency_keys WHERE file_id = ?", fileId);
   sql.exec("DELETE FROM files WHERE file_id = ?", fileId);
-  return count;
+  return { purged: count, maxSeq };
 }
 
 function findLatestUpsertRev(sql: SqlStorage, fileId: string): number | null {
@@ -55,36 +64,71 @@ function purgeExpiredNonHeadRevisions(params: {
   readonly headRev: number;
   readonly protectedRev: number | null;
   readonly cutoffMs: number;
-}): number {
+}): { readonly purged: number; readonly maxSeq: number } {
   const { sql, fileId, headRev, protectedRev, cutoffMs } = params;
   const rows = sql
     .exec<CandidateRevisionGcRow>(
-      "SELECT file_rev, committed_at FROM revisions WHERE file_id = ? AND file_rev < ?",
+      "SELECT vault_seq, file_rev, committed_at FROM revisions WHERE file_id = ? AND file_rev < ?",
       fileId,
       headRev,
     )
     .toArray();
 
-  let purged = 0;
+  let [purged, maxSeq] = [0, 0];
   for (const row of rows) {
     const rev = Number(row.file_rev);
-    if (protectedRev !== null && rev === protectedRev) {
-      continue;
-    }
-    if (!isTimestampExpired(row.committed_at, cutoffMs)) {
-      continue;
-    }
+    if (protectedRev !== null && rev === protectedRev) continue;
+    if (!isTimestampExpired(row.committed_at, cutoffMs)) continue;
     sql.exec("DELETE FROM revisions WHERE file_id = ? AND file_rev = ?", fileId, rev);
     sql.exec("DELETE FROM idempotency_keys WHERE file_id = ? AND file_rev = ?", fileId, rev);
     purged += 1;
+    maxSeq = Math.max(maxSeq, Number(row.vault_seq));
   }
-  return purged;
+  return { purged, maxSeq };
 }
 
-function pruneExpiredRevisionsInSql(
+function readMaxSeqThroughCutoff(sql: SqlStorage, cutoffAt: string): number {
+  const row = sql
+    .exec<{ max_seq: number | null }>(
+      "SELECT MAX(vault_seq) AS max_seq FROM revisions WHERE committed_at <= ?",
+      cutoffAt,
+    )
+    .one();
+  return row.max_seq === null ? 0 : Number(row.max_seq);
+}
+
+function pruneSingleFileHeadInSql(
   sql: SqlStorage,
+  head: FileHeadGcRow,
   cutoffMs: number,
-): { readonly purgedRevisionCount: number; readonly referencedBlobIds: Set<string> } {
+): { readonly purged: number; readonly maxSeq: number } {
+  const headRev = Number(head.head_rev);
+  if (head.head_op === "delete" && isTimestampExpired(head.head_committed_at, cutoffMs)) {
+    return purgeEntireExpiredDeletedFile(sql, head.file_id);
+  }
+  const protectedRev = head.head_op === "delete" ? findLatestUpsertRev(sql, head.file_id) : null;
+  return purgeExpiredNonHeadRevisions({
+    sql,
+    fileId: head.file_id,
+    headRev,
+    protectedRev,
+    cutoffMs,
+  });
+}
+
+function pruneExpiredRevisionsInSql(params: {
+  readonly sql: SqlStorage;
+  readonly cutoffMs: number;
+  readonly cutoffAt: string;
+  readonly compactSupersededRevisions: boolean;
+}): {
+  readonly purgedRevisionCount: number;
+  readonly referencedBlobIds: Set<string>;
+  readonly compactedThroughSeq: number;
+} {
+  const { sql, cutoffMs, cutoffAt, compactSupersededRevisions } = params;
+  const prevCompacted = readCompactedThroughSeq(sql);
+  const maxCutoffSeq = compactSupersededRevisions ? readMaxSeqThroughCutoff(sql, cutoffAt) : 0;
   const fileHeads = sql
     .exec<FileHeadGcRow>(
       `SELECT f.file_id, f.head_rev, r.op AS head_op, r.committed_at AS head_committed_at
@@ -93,28 +137,24 @@ function pruneExpiredRevisionsInSql(
     )
     .toArray();
 
-  let purgedRevisionCount = 0;
+  let [purgedRevisionCount, maxPurgedSeq] = [0, 0];
   for (const head of fileHeads) {
-    const headRev = Number(head.head_rev);
-    if (head.head_op === "delete" && isTimestampExpired(head.head_committed_at, cutoffMs)) {
-      purgedRevisionCount += purgeEntireExpiredDeletedFile(sql, head.file_id);
-      continue;
-    }
-    const protectedRev = head.head_op === "delete" ? findLatestUpsertRev(sql, head.file_id) : null;
-    purgedRevisionCount += purgeExpiredNonHeadRevisions({
-      sql,
-      fileId: head.file_id,
-      headRev,
-      protectedRev,
-      cutoffMs,
-    });
+    const res = pruneSingleFileHeadInSql(sql, head, cutoffMs);
+    purgedRevisionCount += res.purged;
+    maxPurgedSeq = Math.max(maxPurgedSeq, res.maxSeq);
   }
-
+  const compactedThroughSeq = Math.max(prevCompacted, maxPurgedSeq, maxCutoffSeq);
+  if (compactedThroughSeq > prevCompacted) {
+    sql.exec("UPDATE vault_meta SET compacted_through_seq = ? WHERE id = 1", compactedThroughSeq);
+  }
   const blobRows = sql
     .exec<{ blob_id: string }>("SELECT DISTINCT blob_id FROM revisions WHERE blob_id IS NOT NULL")
     .toArray();
-  const referencedBlobIds = new Set<string>(blobRows.map((r) => r.blob_id));
-  return { purgedRevisionCount, referencedBlobIds };
+  return {
+    purgedRevisionCount,
+    referencedBlobIds: new Set<string>(blobRows.map((r) => r.blob_id)),
+    compactedThroughSeq,
+  };
 }
 
 function isBlobStillReferenced(sql: SqlStorage, blobId: string): boolean {
@@ -136,15 +176,10 @@ async function sweepUnreferencedVaultBlobs(params: {
   let cursor: string | undefined;
 
   while (true) {
-    const listed = await env.BLOBS.list({
-      prefix,
-      ...(cursor !== undefined ? { cursor } : {}),
-    });
+    const listed = await env.BLOBS.list({ prefix, ...(cursor !== undefined ? { cursor } : {}) });
     for (const obj of listed.objects) {
       const blobId = obj.key.slice(prefix.length);
-      if (blobId.length > 0 && !referencedBlobIds.has(blobId)) {
-        candidateKeys.push(obj.key);
-      }
+      if (blobId.length > 0 && !referencedBlobIds.has(blobId)) candidateKeys.push(obj.key);
     }
     if (!listed.truncated) break;
     cursor = listed.cursor;
@@ -171,25 +206,28 @@ export async function handleRunRetentionGc(
   vaultId: string,
 ): Promise<Response> {
   const auth = await authorizeAdminOrDevice(request, ctx.storage.sql, env);
-  if (!auth.ok) {
-    return auth.response;
-  }
+  if (!auth.ok) return auth.response;
   const parsedBody = await parseOptionalJsonBody(request);
-  if (!parsedBody.ok) {
-    return parsedBody.response;
-  }
+  if (!parsedBody.ok) return parsedBody.response;
   const validated = safeParseRunRetentionGcRequest(parsedBody.json);
   if (!validated.success) {
     return errorResponse("bad_request", `Invalid retention GC request: ${validated.message}`, 400);
   }
 
   const retentionDays = validated.value.retentionDays ?? DEFAULT_RETENTION_DAYS;
+  const compactSupersededRevisions = validated.value.compactSupersededRevisions === true;
   const cutoffMs = Date.now() - retentionDays * MS_PER_DAY;
   const cutoffAt = new Date(cutoffMs).toISOString();
 
-  const { purgedRevisionCount, referencedBlobIds } = ctx.storage.transactionSync(() =>
-    pruneExpiredRevisionsInSql(ctx.storage.sql, cutoffMs),
-  );
+  const { purgedRevisionCount, referencedBlobIds, compactedThroughSeq } =
+    ctx.storage.transactionSync(() =>
+      pruneExpiredRevisionsInSql({
+        sql: ctx.storage.sql,
+        cutoffMs,
+        cutoffAt,
+        compactSupersededRevisions,
+      }),
+    );
   const purgedBlobCount = await sweepUnreferencedVaultBlobs({
     ctx,
     env,
@@ -202,6 +240,7 @@ export async function handleRunRetentionGc(
     cutoffAt,
     purgedRevisionCount,
     purgedBlobCount,
+    compactedThroughSeq,
   };
   return jsonResponse(payload, 200);
 }

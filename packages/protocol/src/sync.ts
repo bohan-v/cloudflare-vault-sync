@@ -1,6 +1,7 @@
 import * as v from "valibot";
 import { IsoTimestampSchema, OpaqueIdSchema } from "./enrollment.js";
 import { formatValidationIssues, type ProtocolParseResult } from "./errors.js";
+import { type ReconcileMode, ReconcileModeSchema } from "./format-policy.js";
 
 export const MAX_BLOB_CIPHER_BYTES = 64 * 1024 * 1024;
 export const MAX_PULL_CHANGES_LIMIT = 500 as const;
@@ -63,6 +64,8 @@ export interface PullChangesResponse {
   readonly vaultSeq: number;
   readonly changes: readonly WireRevisionRecord[];
   readonly hasMore: boolean;
+  readonly compactedThroughSeq?: number;
+  readonly reconcileMode?: ReconcileMode;
 }
 
 const MAX_SAFE_SEQ = Number.MAX_SAFE_INTEGER;
@@ -176,6 +179,8 @@ export const PullChangesResponseSchema = v.object({
   vaultSeq: NonNegativeSeqSchema,
   changes: v.pipe(v.array(WireRevisionRecordSchema), v.maxLength(MAX_PULL_CHANGES_LIMIT)),
   hasMore: v.boolean(),
+  compactedThroughSeq: v.optional(NonNegativeSeqSchema),
+  reconcileMode: v.optional(ReconcileModeSchema),
 });
 
 function toParseResult<T>(
@@ -237,7 +242,19 @@ export function parseCommitRevisionResponse(input: unknown): CommitRevisionRespo
 export function safeParsePullChangesResponse(
   input: unknown,
 ): ProtocolParseResult<PullChangesResponse> {
-  return toParseResult(v.safeParse(PullChangesResponseSchema, input));
+  const parsed = v.safeParse(PullChangesResponseSchema, input);
+  if (!parsed.success) {
+    return { success: false, message: formatValidationIssues(parsed.issues) };
+  }
+  const { compactedThroughSeq, reconcileMode, ...rest } = parsed.output;
+  return {
+    success: true,
+    value: {
+      ...rest,
+      ...(compactedThroughSeq !== undefined ? { compactedThroughSeq } : {}),
+      ...(reconcileMode !== undefined ? { reconcileMode } : {}),
+    },
+  };
 }
 
 export function parsePullChangesResponse(input: unknown): PullChangesResponse {

@@ -16,6 +16,10 @@ export { VaultCoordinator };
 
 const VAULT_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
 
+export function isValidVaultId(vaultId: string): boolean {
+  return VAULT_ID_RE.test(vaultId) && vaultId !== "." && vaultId !== "..";
+}
+
 function ensureStorageBindings(env: WorkerEnv): Response | null {
   if (!env.VAULT_COORDINATOR || !env.BLOBS) {
     return errorResponse(
@@ -39,7 +43,7 @@ async function routeVaultScopedRequest(
   } catch {
     return errorResponse("bad_request", "Malformed vaultId URI encoding", 400);
   }
-  if (!VAULT_ID_RE.test(vaultId)) {
+  if (!isValidVaultId(vaultId)) {
     return errorResponse("bad_request", "Invalid vaultId format", 400);
   }
 

@@ -1,4 +1,8 @@
-import { type BlobStoredResponse, MAX_BLOB_CIPHER_BYTES } from "@ocs/protocol";
+import {
+  type BlobStoredResponse,
+  CLIENT_FORMAT_VERSION_HEADER,
+  MAX_BLOB_CIPHER_BYTES,
+} from "@ocs/protocol";
 import { errorResponse, jsonResponse } from "./http-response.js";
 import type { WorkerEnv } from "./index.js";
 import { readBoundedBinaryBody, sha256HexBytes } from "./request-body.js";
@@ -15,10 +19,15 @@ async function verifyDeviceViaCoordinator(
   if (!authHeader) {
     return errorResponse("unauthorized", "Missing authorization bearer token", 401);
   }
+  const formatHeader = request.headers.get(CLIENT_FORMAT_VERSION_HEADER);
+  const headers: Record<string, string> = { authorization: authHeader };
+  if (formatHeader !== null) {
+    headers[CLIENT_FORMAT_VERSION_HEADER] = formatHeader;
+  }
   const stub = env.VAULT_COORDINATOR.get(env.VAULT_COORDINATOR.idFromName(vaultId));
   const authRes = await stub.fetch("https://do.internal/v1/internal/auth-device", {
     method: "POST",
-    headers: { authorization: authHeader },
+    headers,
   });
   return authRes.ok ? null : authRes;
 }

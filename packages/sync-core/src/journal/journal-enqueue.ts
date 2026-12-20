@@ -1,3 +1,5 @@
+import type { SelectiveCheckoutPolicy } from "../checkout/selective-checkout.js";
+import { migrateSyncStateSnapshot } from "../migrations/state-migrations.js";
 import type {
   Clock,
   SyncStateSnapshot,
@@ -133,10 +135,11 @@ export async function enqueueLocalMutationsToJournal(params: {
   readonly stateStore: SyncStateStore;
   readonly pendingRenames: ReadonlyMap<string, string>;
   readonly clock: Clock;
+  readonly selectiveCheckout?: SelectiveCheckoutPolicy;
   readonly customConfigDir?: string;
 }): Promise<void> {
   const { vaultId, vaultStorage, stateStore, pendingRenames, clock, customConfigDir } = params;
-  const loaded = await stateStore.load();
+  const loaded = migrateSyncStateSnapshot(await stateStore.load(), vaultId);
   const preScanTracked = Object.values(loaded.filesByPath);
   const scanFilesCopy: Record<string, TrackedFileState> = { ...loaded.filesByPath };
   const scanConflicts: SyncConflict[] = [];
@@ -146,6 +149,7 @@ export async function enqueueLocalMutationsToJournal(params: {
     filesByPath: scanFilesCopy,
     pendingRenames: new Map(pendingRenames),
     conflicts: scanConflicts,
+    ...(params.selectiveCheckout ? { selectiveCheckout: params.selectiveCheckout } : {}),
     ...(customConfigDir !== undefined ? { customConfigDir } : {}),
   });
 

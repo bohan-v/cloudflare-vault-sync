@@ -2,6 +2,7 @@ import {
   safeParseWsClientFrame,
   WS_CLOSE_DEVICE_REVOKED,
   WS_CLOSE_UNAUTHORIZED,
+  WS_CLOSE_UPGRADE_REQUIRED,
   WS_TICKET_PREFIX,
   WS_TICKET_TTL_SECONDS,
   type WsServerPongFrame,
@@ -13,12 +14,16 @@ import {
   type DeviceAuthOutcome,
   isDeviceActiveById,
 } from "./device-auth.js";
+import { enforceClientFormatVersion } from "./format-routes.js";
 import { errorResponse, jsonResponse } from "./http-response.js";
 import { randomBase64UrlToken, sha256HexString } from "./request-body.js";
 import {
   deviceWebSocketTag,
   extractDeviceIdFromWsTags,
+  extractFormatVersionFromWsTags,
+  formatWebSocketTag,
   readLastVaultSeq,
+  readMinClientFormatVersion,
   type WsTicketRow,
 } from "./vault-schema.js";
 
@@ -30,9 +35,9 @@ export async function handleIssueWsTicket(
   ctx: DurableObjectState,
 ): Promise<Response> {
   const auth = await authenticateDeviceRequest(request, ctx.storage.sql);
-  if (!auth.ok) {
-    return auth.response;
-  }
+  if (!auth.ok) return auth.response;
+  const fmt = enforceClientFormatVersion(request, ctx.storage.sql);
+  if (!fmt.ok) return fmt.response;
 
   const nowMs = Date.now();
   const createdAt = new Date(nowMs).toISOString();
@@ -113,14 +118,18 @@ export async function handleWsUpgrade(
     ticket !== null && ticket.length > 0
       ? await redeemWsTicket(ticket, ctx)
       : await authenticateDeviceRequest(request, ctx.storage.sql);
-  if (!auth.ok) {
-    return auth.response;
-  }
+  if (!auth.ok) return auth.response;
+
+  const fmt = enforceClientFormatVersion(request, ctx.storage.sql, { fallbackQueryParam: "cfv" });
+  if (!fmt.ok) return fmt.response;
 
   const pair = new WebSocketPair();
   const client = pair[0];
   const server = pair[1];
-  ctx.acceptWebSocket(server, [deviceWebSocketTag(auth.deviceId)]);
+  ctx.acceptWebSocket(server, [
+    deviceWebSocketTag(auth.deviceId),
+    formatWebSocketTag(fmt.clientFormatVersion),
+  ]);
   return new Response(null, { status: 101, webSocket: client });
 }
 
@@ -132,12 +141,22 @@ export function broadcastVaultChanged(
   const frame: WsServerVaultChangedFrame = { type: "vault_changed", vaultId, vaultSeq };
   const serialized = JSON.stringify(frame);
   const sql = ctx.storage.sql;
+  const minFormat = readMinClientFormatVersion(sql);
 
   for (const ws of ctx.getWebSockets()) {
-    const deviceId = extractDeviceIdFromWsTags(ctx.getTags(ws));
+    const tags = ctx.getTags(ws);
+    const deviceId = extractDeviceIdFromWsTags(tags);
     if (deviceId === null || !isDeviceActiveById(sql, deviceId)) {
       try {
         ws.close(WS_CLOSE_DEVICE_REVOKED, "device_revoked");
+      } catch {
+        // Ignore close error on broken socket.
+      }
+      continue;
+    }
+    if (extractFormatVersionFromWsTags(tags) < minFormat) {
+      try {
+        ws.close(WS_CLOSE_UPGRADE_REQUIRED, "client_upgrade_required");
       } catch {
         // Ignore close error on broken socket.
       }
@@ -177,13 +196,18 @@ export function handleHibernatedWsMessage(
   message: string | ArrayBuffer,
 ): void {
   const sql = ctx.storage.sql;
-  const deviceId = extractDeviceIdFromWsTags(ctx.getTags(ws));
+  const tags = ctx.getTags(ws);
+  const deviceId = extractDeviceIdFromWsTags(tags);
   if (deviceId === null) {
     ws.close(WS_CLOSE_UNAUTHORIZED, "unauthorized");
     return;
   }
   if (!isDeviceActiveById(sql, deviceId)) {
     ws.close(WS_CLOSE_DEVICE_REVOKED, "device_revoked");
+    return;
+  }
+  if (extractFormatVersionFromWsTags(tags) < readMinClientFormatVersion(sql)) {
+    ws.close(WS_CLOSE_UPGRADE_REQUIRED, "client_upgrade_required");
     return;
   }
 

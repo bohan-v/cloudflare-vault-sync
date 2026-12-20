@@ -18,6 +18,7 @@ import { buildWorker } from "../../worker/scripts/build.mjs";
 import manifest from "../manifest.json" with { type: "json" };
 import ObsidianCloudSyncPlugin, {
   buildVaultStateDbName,
+  deriveVaultScopedSecretKeys,
   IndexedDbSyncStateStore,
   isIndexedDbAvailable,
   SECRET_KEY_DEVICE_ID,
@@ -288,8 +289,9 @@ describe("obsidian-cloud-sync Wave 3A IndexedDB state store, offline journal, bu
     });
     expect(pairedDiag.trackedFileCount).toBe(3);
 
-    const savedDeviceId = (await plugin1.getSecretStore().getSecret(SECRET_KEY_DEVICE_ID))!;
-    const savedDeviceToken = (await plugin1.getSecretStore().getSecret(SECRET_KEY_DEVICE_TOKEN))!;
+    const scopedKeys = await deriveVaultScopedSecretKeys(vaultId);
+    const savedDeviceId = (await plugin1.getSecretStore().getSecret(scopedKeys.deviceId))!;
+    const savedDeviceToken = (await plugin1.getSecretStore().getSecret(scopedKeys.deviceToken))!;
 
     // 1. Go offline -> edit Notes/One.md -> syncNow() surfaces syncState="offline" and journalDepth=1!
     networkOffline = true;

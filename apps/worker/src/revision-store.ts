@@ -4,6 +4,7 @@ import type {
   CommitRevisionRequest,
 } from "@ocs/protocol";
 import { authenticateDeviceRequest, isDeviceActiveById } from "./device-auth.js";
+import { enforceClientFormatVersion } from "./format-routes.js";
 import { errorResponse, jsonResponse } from "./http-response.js";
 import type { WorkerEnv } from "./index.js";
 import {
@@ -190,6 +191,10 @@ export async function handleCommitRevision(
   const auth = await authenticateDeviceRequest(request, ctx.storage.sql);
   if (!auth.ok) {
     return auth.response;
+  }
+  const fmt = enforceClientFormatVersion(request, ctx.storage.sql);
+  if (!fmt.ok) {
+    return fmt.response;
   }
   const parsed = await parseCommitRequestFromHttp(request);
   if (!parsed.ok) {

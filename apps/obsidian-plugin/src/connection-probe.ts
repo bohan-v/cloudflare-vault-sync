@@ -13,8 +13,13 @@ function formatIncompatibleReason(res: HandshakeResponse): string {
 
 export interface ConnectionProbeOptions {
   readonly clientPluginVersion: string;
+  readonly clientFormatVersion?: number;
   readonly transport?: HttpTransport;
-  readonly onStateUpdated: (state: ConnectionState, probeError: string | null) => void;
+  readonly onStateUpdated: (
+    state: ConnectionState,
+    probeError: string | null,
+    handshake: HandshakeResponse | null,
+  ) => void;
 }
 
 export class ConnectionProbeCoordinator {
@@ -72,6 +77,9 @@ export class ConnectionProbeCoordinator {
     const result = await negotiateHandshake({
       serverUrl,
       clientPluginVersion: this.opts.clientPluginVersion,
+      ...(this.opts.clientFormatVersion !== undefined
+        ? { clientFormatVersion: this.opts.clientFormatVersion }
+        : {}),
       ...(vaultId.length > 0 ? { vaultId } : {}),
       ...(this.opts.transport ? { transport: this.opts.transport } : {}),
       signal: controller.signal,
@@ -98,6 +106,6 @@ export class ConnectionProbeCoordinator {
     this.connectionState = state;
     this.lastHandshake = handshake;
     this.probeError = probeError;
-    this.opts.onStateUpdated(state, probeError);
+    this.opts.onStateUpdated(state, probeError, handshake);
   }
 }

@@ -4,7 +4,7 @@ import {
   safeParseHandshakeRequest,
 } from "@ocs/protocol";
 import { errorResponse, jsonResponse } from "./http-response.js";
-import type { WorkerEnv } from "./index.js";
+import { isValidVaultId, type WorkerEnv } from "./index.js";
 import { readBoundedUtf8Body } from "./request-body.js";
 import type { VaultStatusPayload } from "./vault-coordinator.js";
 
@@ -67,31 +67,47 @@ async function queryVaultReadiness(
   return { ok: true, status: statusJson };
 }
 
+async function parseHandshakeJsonFromRequest(
+  request: Request,
+): Promise<
+  | { readonly ok: true; readonly json: unknown }
+  | { readonly ok: false; readonly response: Response }
+> {
+  let rawText: string | null;
+  try {
+    rawText = await readBoundedUtf8Body(request, MAX_HANDSHAKE_BODY_BYTES);
+  } catch {
+    return {
+      ok: false,
+      response: errorResponse("bad_request", "Invalid UTF-8 in handshake request body", 400),
+    };
+  }
+  if (rawText === null) {
+    return {
+      ok: false,
+      response: errorResponse("bad_request", "Handshake request body exceeds size limit", 400),
+    };
+  }
+  try {
+    return { ok: true, json: JSON.parse(rawText) };
+  } catch {
+    return {
+      ok: false,
+      response: errorResponse("bad_request", "Malformed JSON in handshake request body", 400),
+    };
+  }
+}
+
 export async function handleHandshakeRequest(request: Request, env: WorkerEnv): Promise<Response> {
   if (request.method !== "POST") {
     return errorResponse("method_not_allowed", "Only POST is allowed on /v1/handshake", 405, {
       headers: { allow: "POST, OPTIONS" },
     });
   }
+  const body = await parseHandshakeJsonFromRequest(request);
+  if (!body.ok) return body.response;
 
-  let rawText: string | null;
-  try {
-    rawText = await readBoundedUtf8Body(request, MAX_HANDSHAKE_BODY_BYTES);
-  } catch {
-    return errorResponse("bad_request", "Invalid UTF-8 in handshake request body", 400);
-  }
-  if (rawText === null) {
-    return errorResponse("bad_request", "Handshake request body exceeds size limit", 400);
-  }
-
-  let parsedJson: unknown;
-  try {
-    parsedJson = JSON.parse(rawText);
-  } catch {
-    return errorResponse("bad_request", "Malformed JSON in handshake request body", 400);
-  }
-
-  const validation = safeParseHandshakeRequest(parsedJson);
+  const validation = safeParseHandshakeRequest(body.json);
   if (!validation.success) {
     return errorResponse("bad_request", `Invalid handshake request: ${validation.message}`, 400);
   }
@@ -101,10 +117,11 @@ export async function handleHandshakeRequest(request: Request, env: WorkerEnv): 
   let vaultReady: boolean | undefined;
 
   if (handshakeReq.vaultId !== undefined) {
-    const vaultCheck = await queryVaultReadiness(handshakeReq.vaultId, env);
-    if (!vaultCheck.ok) {
-      return vaultCheck.response;
+    if (!isValidVaultId(handshakeReq.vaultId)) {
+      return errorResponse("bad_request", "Invalid vaultId format", 400);
     }
+    const vaultCheck = await queryVaultReadiness(handshakeReq.vaultId, env);
+    if (!vaultCheck.ok) return vaultCheck.response;
     effectiveMinFormat = Math.max(effectiveMinFormat, vaultCheck.status.minClientFormatVersion);
     vaultReady = vaultCheck.status.vaultReady;
   }

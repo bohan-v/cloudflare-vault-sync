@@ -7,7 +7,7 @@ import {
   MAX_HISTORY_REVISIONS_LIMIT,
   MAX_RETENTION_DAYS,
 } from "@ocs/protocol";
-import { authenticateDeviceRequest } from "./device-auth.js";
+import { authenticateCompatibleDevice } from "./format-routes.js";
 import { errorResponse, jsonResponse } from "./http-response.js";
 import { type RevisionRow, toWireRevisionRecord } from "./vault-schema.js";
 
@@ -41,10 +41,8 @@ export async function handleListFileRevisions(
   if (!FILE_ID_RE.test(fileId)) {
     return errorResponse("bad_request", "Invalid fileId format", 400);
   }
-  const auth = await authenticateDeviceRequest(request, ctx.storage.sql);
-  if (!auth.ok) {
-    return auth.response;
-  }
+  const auth = await authenticateCompatibleDevice(request, ctx.storage.sql);
+  if (!auth.ok) return auth.response;
 
   const url = new URL(request.url);
   const limit = parseBoundedIntParam(
@@ -87,10 +85,8 @@ export async function handleListDeletedFiles(
   request: Request,
   ctx: DurableObjectState,
 ): Promise<Response> {
-  const auth = await authenticateDeviceRequest(request, ctx.storage.sql);
-  if (!auth.ok) {
-    return auth.response;
-  }
+  const auth = await authenticateCompatibleDevice(request, ctx.storage.sql);
+  if (!auth.ok) return auth.response;
 
   const url = new URL(request.url);
   const retentionDays = parseBoundedIntParam(

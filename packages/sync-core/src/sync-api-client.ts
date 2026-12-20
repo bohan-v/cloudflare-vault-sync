@@ -15,6 +15,7 @@ import {
   SyncApiError,
   throwSyncApiResponseError,
 } from "./enrollment-client.js";
+import { buildClientFormatHeaders } from "./migrations/upgrade-guard.js";
 import type { HttpTransport } from "./ports.js";
 import { resolveServerHttpUrl } from "./server-url.js";
 
@@ -28,6 +29,7 @@ export interface UploadEncryptedBlobOptions {
   readonly deviceToken: string;
   readonly cipherBytes: Uint8Array;
   readonly cipherSha256: string;
+  readonly clientFormatVersion?: number;
   readonly transport?: HttpTransport;
   readonly signal?: AbortSignal;
 }
@@ -49,6 +51,7 @@ export async function uploadEncryptedBlob(
         accept: "application/json",
         authorization: `Bearer ${options.deviceToken}`,
         "x-cipher-sha256": options.cipherSha256,
+        ...buildClientFormatHeaders(options.clientFormatVersion),
       },
       body: toArrayBufferBytes(options.cipherBytes),
       ...(options.signal ? { signal: options.signal } : {}),
@@ -76,6 +79,7 @@ export interface DownloadEncryptedBlobOptions {
   readonly vaultId: string;
   readonly deviceToken: string;
   readonly blobId: string;
+  readonly clientFormatVersion?: number;
   readonly transport?: HttpTransport;
   readonly signal?: AbortSignal;
 }
@@ -92,7 +96,10 @@ export async function downloadEncryptedBlob(
   try {
     res = await transport(url, {
       method: "GET",
-      headers: { authorization: `Bearer ${options.deviceToken}` },
+      headers: {
+        authorization: `Bearer ${options.deviceToken}`,
+        ...buildClientFormatHeaders(options.clientFormatVersion),
+      },
       ...(options.signal ? { signal: options.signal } : {}),
     });
   } catch (err) {
@@ -126,6 +133,7 @@ export interface CommitRevisionClientOptions {
   readonly vaultId: string;
   readonly deviceToken: string;
   readonly request: CommitRevisionRequest;
+  readonly clientFormatVersion?: number;
   readonly transport?: HttpTransport;
   readonly signal?: AbortSignal;
 }
@@ -147,6 +155,7 @@ export async function commitRevision(
         accept: "application/json",
         authorization: `Bearer ${options.deviceToken}`,
         "idempotency-key": options.request.idempotencyKey,
+        ...buildClientFormatHeaders(options.clientFormatVersion),
       },
       body: JSON.stringify(options.request),
       ...(options.signal ? { signal: options.signal } : {}),
@@ -175,6 +184,8 @@ export interface PullChangesClientOptions {
   readonly deviceToken: string;
   readonly since: number;
   readonly limit?: number;
+  readonly snapshotAfter?: number;
+  readonly clientFormatVersion?: number;
   readonly transport?: HttpTransport;
   readonly signal?: AbortSignal;
 }
@@ -184,6 +195,9 @@ export async function pullChanges(options: PullChangesClientOptions): Promise<Pu
   if (options.limit !== undefined) {
     query.limit = String(options.limit);
   }
+  if (options.snapshotAfter !== undefined) {
+    query.snapshotAfter = String(options.snapshotAfter);
+  }
   const url = resolveServerHttpUrl(
     options.serverUrl,
     `/v1/vaults/${encodeURIComponent(options.vaultId)}/changes`,
@@ -192,7 +206,11 @@ export async function pullChanges(options: PullChangesClientOptions): Promise<Pu
   return requestValidatedJson({
     url,
     method: "GET",
-    headers: { accept: "application/json", authorization: `Bearer ${options.deviceToken}` },
+    headers: {
+      accept: "application/json",
+      authorization: `Bearer ${options.deviceToken}`,
+      ...buildClientFormatHeaders(options.clientFormatVersion),
+    },
     ...(options.signal ? { signal: options.signal } : {}),
     ...(options.transport ? { transport: options.transport } : {}),
     label: "pullChanges",
@@ -204,6 +222,7 @@ export interface IssueWsTicketClientOptions {
   readonly serverUrl: string;
   readonly vaultId: string;
   readonly deviceToken: string;
+  readonly clientFormatVersion?: number;
   readonly transport?: HttpTransport;
   readonly signal?: AbortSignal;
 }
@@ -218,7 +237,11 @@ export async function issueWsTicket(
   return requestValidatedJson({
     url,
     method: "POST",
-    headers: { accept: "application/json", authorization: `Bearer ${options.deviceToken}` },
+    headers: {
+      accept: "application/json",
+      authorization: `Bearer ${options.deviceToken}`,
+      ...buildClientFormatHeaders(options.clientFormatVersion),
+    },
     ...(options.signal ? { signal: options.signal } : {}),
     ...(options.transport ? { transport: options.transport } : {}),
     label: "issueWsTicket",

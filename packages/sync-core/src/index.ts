@@ -17,6 +17,21 @@ export function isCompatibleServerProtocol(
 }
 
 export {
+  type CheckoutReconcileSummary,
+  type ReconcileCheckoutSelectionParams,
+  reconcileCheckoutSelection,
+} from "./checkout/checkout-reconciler.js";
+export {
+  hasSelectiveCheckoutRestrictions,
+  isPathSelectedByPolicy,
+  matchesCheckoutPrefix,
+  type NormalizedSelectiveCheckoutPolicy,
+  normalizeCheckoutPrefix,
+  normalizeSelectiveCheckoutPolicy,
+  type SelectiveCheckoutPolicy,
+  type UpdateSelectiveCheckoutOptions,
+} from "./checkout/selective-checkout.js";
+export {
   appendPreservedConflict,
   formatConflictCopyPath,
   formatConflictUtcTimestamp,
@@ -136,6 +151,21 @@ export {
   type FailureCategory,
   type RetryBackoffOptions,
 } from "./journal/retry-policy.js";
+export {
+  cloneSyncStateSnapshot,
+  createEmptySyncStateSnapshot,
+  migrateSyncStateSnapshot,
+  SYNC_STATE_SCHEMA_VERSION,
+  UnsupportedStateSchemaError,
+} from "./migrations/state-migrations.js";
+export {
+  buildClientFormatHeaders,
+  createUpgradeRequiredApiError,
+  extractUpgradeRequiredVersion,
+  resolveClientFormatVersion,
+  type UpdateVaultFormatRequirementClientOptions,
+  updateVaultFormatRequirement,
+} from "./migrations/upgrade-guard.js";
 export {
   type CaseCollisionGroup,
   canonicalCaseKey,

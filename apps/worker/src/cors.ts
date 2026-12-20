@@ -4,7 +4,8 @@ const STATIC_ALLOWED_ORIGINS = new Set(["app://obsidian.md", "capacitor://localh
 const LOOPBACK_ORIGIN_RE = /^http:\/\/(?:localhost|127\.0\.0\.1)(?::([1-9]\d{0,4}))?$/;
 
 const ALLOWED_METHODS = "GET, HEAD, POST, PUT, DELETE, OPTIONS";
-const ALLOWED_HEADERS = "content-type, authorization, x-cipher-sha256, idempotency-key";
+const ALLOWED_HEADERS =
+  "content-type, authorization, x-cipher-sha256, idempotency-key, x-ocs-client-format-version";
 const EXPOSED_HEADERS = "x-cipher-sha256";
 const MAX_AGE_SECONDS = "86400";
 

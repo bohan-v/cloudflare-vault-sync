@@ -22,6 +22,7 @@ export interface BlobTransferEndpoint {
   readonly serverUrl: string;
   readonly vaultId: string;
   readonly deviceToken: string;
+  readonly clientFormatVersion?: number;
   readonly subkeys: VaultSubkeys;
   readonly transport?: HttpTransport;
   readonly signal?: AbortSignal;
@@ -73,6 +74,9 @@ export async function encryptAndUploadFreshBlob(params: {
     deviceToken: endpoint.deviceToken,
     cipherBytes: packed,
     cipherSha256,
+    ...(endpoint.clientFormatVersion !== undefined
+      ? { clientFormatVersion: endpoint.clientFormatVersion }
+      : {}),
     ...(endpoint.transport ? { transport: endpoint.transport } : {}),
     ...(endpoint.signal ? { signal: endpoint.signal } : {}),
   });
@@ -136,6 +140,9 @@ async function postUpsertForRef(params: {
     vaultId: endpoint.vaultId,
     deviceToken: endpoint.deviceToken,
     request,
+    ...(endpoint.clientFormatVersion !== undefined
+      ? { clientFormatVersion: endpoint.clientFormatVersion }
+      : {}),
     ...(endpoint.transport ? { transport: endpoint.transport } : {}),
     ...(endpoint.signal ? { signal: endpoint.signal } : {}),
   });

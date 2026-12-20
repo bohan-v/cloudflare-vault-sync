@@ -177,7 +177,7 @@ describe("@ocs/worker unit tests", () => {
     expect(statusRes.status).toBe(200);
     expect(await statusRes.json()).toEqual({
       vaultReady: true,
-      schemaVersion: 1,
+      schemaVersion: 2,
       minClientFormatVersion: 1,
     });
   });

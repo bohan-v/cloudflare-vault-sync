@@ -1,4 +1,4 @@
-import type { HandshakeResponse, ProtocolVersion } from "@ocs/protocol";
+import { type HandshakeResponse, PROTOCOL_VERSION, type ProtocolVersion } from "@ocs/protocol";
 import {
   assertValidBulkDeleteThreshold,
   type BulkDeleteThreshold,
@@ -11,13 +11,21 @@ import {
 export type ConnectionState = "unconfigured" | "probing" | "ready" | "incompatible" | "error";
 
 export type SyncState =
-  "idle" | "syncing" | "offline" | "revoked" | "conflict" | "bulk_delete_paused" | "error";
+  | "idle"
+  | "syncing"
+  | "offline"
+  | "revoked"
+  | "upgrade_required"
+  | "conflict"
+  | "bulk_delete_paused"
+  | "error";
 
 export type SecretBackendKind = "obsidian-keychain" | "qa-profile";
 
 export interface SyncControllerDiagnostics {
   readonly enrolledDeviceId: string | null;
   readonly syncState: SyncState;
+  readonly requiredClientFormatVersion: number | null;
   readonly lastSyncedSeq: number;
   readonly trackedFileCount: number;
   readonly wsConnected: boolean;
@@ -41,6 +49,7 @@ export interface PluginDiagnosticsSnapshot extends SyncControllerDiagnostics {
 export class SyncTelemetryTracker {
   enrolledDeviceId: string | null = null;
   syncState: SyncState = "idle";
+  requiredClientFormatVersion: number | null = null;
   lastSyncedSeq = 0;
   trackedFileCount = 0;
   journalDepth = 0;
@@ -69,7 +78,33 @@ export class SyncTelemetryTracker {
     this.journalDepth = 0;
     this.preservedConflictCount = 0;
     this.pendingBulkDeleteCount = 0;
+    this.requiredClientFormatVersion = null;
     this.pendingBulkApproval = false;
+  }
+
+  enterUpgradeRequired(minVersion: number | null): void {
+    this.syncState = "upgrade_required";
+    if (minVersion !== null) {
+      this.requiredClientFormatVersion = minVersion;
+    }
+  }
+
+  clearUpgradeRequiredIfCompatible(): boolean {
+    if (this.syncState !== "upgrade_required") {
+      return false;
+    }
+    this.syncState = "idle";
+    this.requiredClientFormatVersion = null;
+    return true;
+  }
+
+  evaluateHandshake(handshake: HandshakeResponse | null): "upgrade_required" | "cleared" | "noop" {
+    if (!handshake) return "noop";
+    if (!handshake.compatible && handshake.reason === "client_upgrade_required") {
+      this.enterUpgradeRequired(handshake.minClientFormatVersion);
+      return "upgrade_required";
+    }
+    return handshake.compatible && this.clearUpgradeRequiredIfCompatible() ? "cleared" : "noop";
   }
 
   applyCycleResult(result: SyncCycleResult): string | null {
@@ -78,6 +113,7 @@ export class SyncTelemetryTracker {
     this.journalDepth = result.journalDepth;
     this.preservedConflictCount = result.preservedConflictCount;
     this.pendingBulkDeleteCount = result.bulkDeletePaused?.count ?? 0;
+    this.requiredClientFormatVersion = null;
 
     if (result.conflicts.length > 0) {
       this.syncState = "conflict";
@@ -92,20 +128,29 @@ export class SyncTelemetryTracker {
     return null;
   }
 
-  applyError(err: unknown): { readonly message: string; readonly isRevoked: boolean } {
+  applyError(err: unknown): {
+    readonly message: string;
+    readonly isRevoked: boolean;
+    readonly isUpgradeRequired: boolean;
+  } {
     const classified = classifySyncError(err);
     if (classified.category === "revoked") {
       this.syncState = "revoked";
-      return { message: classified.message, isRevoked: true };
+      return { message: classified.message, isRevoked: true, isUpgradeRequired: false };
+    }
+    if (classified.category === "upgrade_required") {
+      this.enterUpgradeRequired(classified.requiredClientFormatVersion ?? null);
+      return { message: classified.message, isRevoked: false, isUpgradeRequired: true };
     }
     this.syncState = classified.isOffline ? "offline" : "error";
-    return { message: classified.message, isRevoked: false };
+    return { message: classified.message, isRevoked: false, isUpgradeRequired: false };
   }
 
   toSnapshot(): SyncControllerDiagnostics {
     return {
       enrolledDeviceId: this.enrolledDeviceId,
       syncState: this.syncState,
+      requiredClientFormatVersion: this.requiredClientFormatVersion,
       lastSyncedSeq: this.lastSyncedSeq,
       trackedFileCount: this.trackedFileCount,
       wsConnected: this.wsConnected,
@@ -135,5 +180,33 @@ export function cloneDiagnosticsSnapshot(
   return Object.freeze({
     ...snapshot,
     lastHandshake: snapshot.lastHandshake === null ? null : freezeHandshake(snapshot.lastHandshake),
+  });
+}
+
+export function buildPluginDiagnosticsSnapshot(params: {
+  readonly pluginId: string;
+  readonly pluginVersion: string;
+  readonly serverUrl: string;
+  readonly vaultId: string;
+  readonly secretBackend: SecretBackendKind;
+  readonly syncError: string | null;
+  readonly probe: {
+    readonly connectionState: ConnectionState;
+    readonly lastHandshake: HandshakeResponse | null;
+    readonly probeError: string | null;
+  };
+  readonly controller: SyncControllerDiagnostics;
+}): PluginDiagnosticsSnapshot {
+  return cloneDiagnosticsSnapshot({
+    pluginId: params.pluginId,
+    pluginVersion: params.pluginVersion,
+    protocolVersion: PROTOCOL_VERSION,
+    connectionState: params.probe.connectionState,
+    serverUrl: params.serverUrl.trim(),
+    vaultId: params.vaultId.trim(),
+    secretBackend: params.secretBackend,
+    lastHandshake: params.probe.lastHandshake,
+    lastError: params.syncError ?? params.probe.probeError,
+    ...params.controller,
   });
 }
