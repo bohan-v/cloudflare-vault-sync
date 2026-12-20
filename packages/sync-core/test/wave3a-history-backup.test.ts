@@ -211,6 +211,34 @@ describe("@ocs/sync-core Wave 3A standalone OCSBAK01 encrypted backup archives",
     expect(passTarget.readText("Caf\u00e9/Journal.md")).toBe(
       "# Café Journal\nOffline-recoverable E2EE backup!",
     );
+
+    // Explicit passphrase takes precedence over an unrelated or ambient vaultMasterKey:
+    // wrong passphrase must still reject, and right passphrase must unwrap across vaults.
+    const crossVaultTarget = new BackupTestStorage();
+    const passArchiveWithKnownVmk = await exportEncryptedBackup({
+      vaultId: "vault-passphrase-known-vmk",
+      vaultStorage: source,
+      vaultMasterKey: vmk,
+      passphrase: "correct horse battery staple",
+      argon2Params: FAST_ARGON2,
+    });
+    await expect(
+      restoreEncryptedBackup({
+        archiveBytes: passArchiveWithKnownVmk,
+        vaultStorage: crossVaultTarget,
+        vaultMasterKey: vmk,
+        passphrase: "wrong passphrase",
+      }),
+    ).rejects.toThrow();
+    expect(crossVaultTarget.files.size).toBe(0);
+
+    const restoredCrossVault = await restoreEncryptedBackup({
+      archiveBytes: passArchiveWithKnownVmk,
+      vaultStorage: crossVaultTarget,
+      vaultMasterKey: wrongVmk,
+      passphrase: "correct horse battery staple",
+    });
+    expect(restoredCrossVault.restoredFiles).toBe(3);
   });
 
   it("lists decrypted revision history, lists soft-deleted files, reads historical bytes, and restores revisions cleanly", async () => {

@@ -163,7 +163,11 @@ export class IndexedDbSyncStateStore implements SyncStateStore {
       return;
     }
     const db = await this.getDatabase(vaultId);
-    await db.put(IDB_STORE_NAME, cloneSnapshot(snapshot, vaultId), this.recordKey(vaultId));
+    const tx = db.transaction(IDB_STORE_NAME, "readwrite", { durability: "strict" });
+    await Promise.all([
+      tx.store.put(cloneSnapshot(snapshot, vaultId), this.recordKey(vaultId)),
+      tx.done,
+    ]);
   }
 
   close(): void {

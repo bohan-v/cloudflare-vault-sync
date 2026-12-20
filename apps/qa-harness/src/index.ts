@@ -34,6 +34,10 @@ export {
   type ObsidianCdpBridge,
 } from "./cdp-bridge.js";
 export {
+  createCdpRecoveryActions,
+  type ObsidianCdpRecoveryActions,
+} from "./cdp-recovery-actions.js";
+export {
   createCdpSyncActions,
   type ObsidianCdpSyncActions,
   parseDiagnosticsPayload,
@@ -60,6 +64,18 @@ export {
   revokeVaultDevice,
 } from "./enrollment-driver.js";
 export {
+  type DropAfterUpstreamCommitRuleOptions,
+  type FaultHttpStatus,
+  type HeldRequestGate,
+  type HoldRequestsMatchingOptions,
+  type InjectHttpFailureRuleOptions,
+  type ProxiedFaultAction,
+  type ProxiedRequestRecord,
+  type QaFaultProxy,
+  type StartFaultProxyOptions,
+  startFaultProxy,
+} from "./fault-proxy.js";
+export {
   DEFAULT_OBSIDIAN_LINUX_VERSION,
   doesDockerContainerExist,
   type EnsureLinuxImageOptions,
@@ -83,14 +99,27 @@ export {
   type StartMacosObsidianPeerOptions,
   startMacosObsidianPeer,
 } from "./macos-peer.js";
+export {
+  crashAndRestartLinuxDockerPeer,
+  crashAndRestartMacosPeer,
+  type RestartLinuxPeerOptions,
+  type RestartMacosPeerOptions,
+  restartLinuxDockerPeerOnExistingProfile,
+  restartMacosPeerOnExistingProfile,
+  sigkillLinuxDockerPeer,
+  sigkillMacosPeer,
+} from "./peer-crash-restart.js";
 export type {
   ObsidianPeerHandle,
   PairPeerDeviceOptions,
+  PeerBackupPassphraseOptions,
   PeerConnectionState,
   PeerDiagnosticsSnapshot,
   PeerKind,
   PeerSecretBackendKind,
   PeerSyncState,
+  RestorePeerRevisionOptions,
+  RestorePeerRevisionOutcome,
   UpdatePeerSettingsPatch,
   WaitForDiagnosticsOptions,
 } from "./peer-types.js";

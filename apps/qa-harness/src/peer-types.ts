@@ -1,4 +1,9 @@
 import type { HandshakeResponse, ProtocolVersion } from "@ocs/protocol";
+import type {
+  BulkDeleteThreshold,
+  DecryptedRevisionEntry,
+  RestoreRevisionResult,
+} from "@ocs/sync-core";
 
 export type PeerKind = "macos" | "linux-docker";
 
@@ -46,6 +51,20 @@ export interface WaitForDiagnosticsOptions {
   readonly pollIntervalMs?: number;
 }
 
+export interface RestorePeerRevisionOptions {
+  readonly fileId: string;
+  readonly fileRev: number;
+  readonly targetPath?: string;
+}
+
+export interface RestorePeerRevisionOutcome extends RestoreRevisionResult {
+  readonly diagnostics: PeerDiagnosticsSnapshot;
+}
+
+export interface PeerBackupPassphraseOptions {
+  readonly passphrase?: string;
+}
+
 export interface ObsidianPeerHandle {
   readonly kind: PeerKind;
   readonly deviceLabel: string;
@@ -61,6 +80,16 @@ export interface ObsidianPeerHandle {
     predicate: (diag: PeerDiagnosticsSnapshot) => boolean,
     options?: WaitForDiagnosticsOptions,
   ): Promise<PeerDiagnosticsSnapshot>;
+  configureBulkDeleteThreshold(threshold: BulkDeleteThreshold): Promise<PeerDiagnosticsSnapshot>;
+  approvePendingBulkDelete(): Promise<PeerDiagnosticsSnapshot>;
+  listFileHistory(vaultPath: string): Promise<readonly DecryptedRevisionEntry[]>;
+  listDeletedFiles(): Promise<readonly DecryptedRevisionEntry[]>;
+  restoreRevision(options: RestorePeerRevisionOptions): Promise<RestorePeerRevisionOutcome>;
+  exportBackupArchive(options?: PeerBackupPassphraseOptions): Promise<Uint8Array<ArrayBuffer>>;
+  restoreBackupArchive(
+    archiveBytes: Uint8Array,
+    options?: PeerBackupPassphraseOptions,
+  ): Promise<{ readonly restoredFiles: number }>;
   vaultCreateModify(vaultPath: string, content: string | Uint8Array): Promise<void>;
   vaultRename(oldPath: string, newPath: string): Promise<void>;
   vaultDelete(vaultPath: string): Promise<void>;

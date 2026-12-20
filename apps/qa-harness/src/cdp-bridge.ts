@@ -1,5 +1,9 @@
 import { type Browser, chromium, type Page } from "playwright-core";
 import {
+  createCdpRecoveryActions,
+  type ObsidianCdpRecoveryActions,
+} from "./cdp-recovery-actions.js";
+import {
   createCdpSyncActions,
   type ObsidianCdpSyncActions,
   SYNC_PLUGIN_ID,
@@ -32,7 +36,10 @@ export interface ConnectCdpBridgeOptions {
   readonly getFailureContext?: () => Promise<string>;
 }
 
-export interface ObsidianCdpBridge extends ObsidianCdpSyncActions, ObsidianCdpVaultOps {
+export interface ObsidianCdpBridge
+  extends ObsidianCdpSyncActions,
+    ObsidianCdpRecoveryActions,
+    ObsidianCdpVaultOps {
   captureScreenshot(filePath: string): Promise<void>;
   getConsoleLogs(): readonly string[];
   close(): Promise<void>;
@@ -46,6 +53,13 @@ export type BoundPeerBridgeMethods = Pick<
   | "syncNow"
   | "updateSettings"
   | "waitForDiagnostics"
+  | "configureBulkDeleteThreshold"
+  | "approvePendingBulkDelete"
+  | "listFileHistory"
+  | "listDeletedFiles"
+  | "restoreRevision"
+  | "exportBackupArchive"
+  | "restoreBackupArchive"
   | "vaultCreateModify"
   | "vaultRename"
   | "vaultDelete"
@@ -63,6 +77,13 @@ export function bindPeerBridgeMethods(bridge: ObsidianCdpBridge): BoundPeerBridg
     syncNow: () => bridge.syncNow(),
     updateSettings: (patch) => bridge.updateSettings(patch),
     waitForDiagnostics: (predicate, opts) => bridge.waitForDiagnostics(predicate, opts),
+    configureBulkDeleteThreshold: (threshold) => bridge.configureBulkDeleteThreshold(threshold),
+    approvePendingBulkDelete: () => bridge.approvePendingBulkDelete(),
+    listFileHistory: (vaultPath) => bridge.listFileHistory(vaultPath),
+    listDeletedFiles: () => bridge.listDeletedFiles(),
+    restoreRevision: (opts) => bridge.restoreRevision(opts),
+    exportBackupArchive: (opts) => bridge.exportBackupArchive(opts),
+    restoreBackupArchive: (bytes, opts) => bridge.restoreBackupArchive(bytes, opts),
     vaultCreateModify: (vaultPath, content) => bridge.vaultCreateModify(vaultPath, content),
     vaultRename: (oldPath, newPath) => bridge.vaultRename(oldPath, newPath),
     vaultDelete: (vaultPath) => bridge.vaultDelete(vaultPath),
@@ -173,9 +194,11 @@ function createBridgeHandle(
 ): ObsidianCdpBridge {
   const getConsoleLogs = (): readonly string[] => [...consoleLogs];
   const syncActions = createCdpSyncActions({ page, peerLabel, getConsoleLogs });
+  const recoveryActions = createCdpRecoveryActions(page);
   const vaultOps = createCdpVaultOps(page, peerLabel);
   return {
     ...syncActions,
+    ...recoveryActions,
     ...vaultOps,
     async captureScreenshot(filePath: string): Promise<void> {
       await page.screenshot({ path: filePath, fullPage: true });

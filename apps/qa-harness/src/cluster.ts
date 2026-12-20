@@ -8,6 +8,7 @@ import {
   resolveQaTarget,
   startQaBackendTarget,
 } from "./backend-target.js";
+import { type QaFaultProxy, startFaultProxy } from "./fault-proxy.js";
 import {
   ensureLinuxObsidianImage,
   type LinuxDockerObsidianPeer,
@@ -22,6 +23,7 @@ export interface StartDualObsidianClusterOptions {
   readonly vaultId?: string;
   readonly qaSecrets?: Record<string, string>;
   readonly linuxVaultMode?: LinuxVaultStorageMode;
+  readonly enableFaultProxy?: boolean;
   readonly bootstrapEnrollmentSecret?: string;
   readonly repoRoot?: string;
   readonly stagingUrl?: string;
@@ -33,6 +35,7 @@ interface ClusterParts {
   readonly runRoot: QaRunRoot;
   readonly vaultId: string;
   readonly backend: QaBackendTarget;
+  readonly faultProxy: QaFaultProxy | null;
   readonly macosPeer: MacosObsidianPeer;
   readonly linuxDockerPeer: LinuxDockerObsidianPeer;
 }
@@ -62,18 +65,23 @@ async function launchPeersWithRollback(params: {
   readonly runRoot: QaRunRoot;
   readonly vaultId: string;
   readonly backend: QaBackendTarget;
+  readonly faultProxy: QaFaultProxy | null;
   readonly options: StartDualObsidianClusterOptions;
 }): Promise<{
   readonly macosPeer: MacosObsidianPeer;
   readonly linuxDockerPeer: LinuxDockerObsidianPeer;
 }> {
-  const { runRoot, vaultId, backend, options } = params;
+  const { runRoot, vaultId, backend, faultProxy, options } = params;
+  const macosServerUrl = faultProxy ? faultProxy.macosServerUrl : backend.macosServerUrl;
+  const linuxServerUrl = faultProxy
+    ? faultProxy.linuxDockerServerUrl
+    : backend.linuxDockerServerUrl;
   const [macosRes, linuxRes] = await Promise.allSettled([
     startMacosObsidianPeer(
       buildCommonPeerStartOptions({
         runRoot,
         vaultId,
-        serverUrl: backend.macosServerUrl,
+        serverUrl: macosServerUrl,
         options,
       }),
     ),
@@ -81,7 +89,7 @@ async function launchPeersWithRollback(params: {
       ...buildCommonPeerStartOptions({
         runRoot,
         vaultId,
-        serverUrl: backend.linuxDockerServerUrl,
+        serverUrl: linuxServerUrl,
         options,
       }),
       ...(options.linuxVaultMode ? { linuxVaultMode: options.linuxVaultMode } : {}),
@@ -102,12 +110,40 @@ async function launchPeersWithRollback(params: {
     : (linuxRes as PromiseRejectedResult).reason;
 }
 
+async function startClusterBackendAndProxy(
+  runRoot: QaRunRoot,
+  resolvedTarget: QaTarget,
+  options: StartDualObsidianClusterOptions,
+): Promise<{ readonly backend: QaBackendTarget; readonly faultProxy: QaFaultProxy | null }> {
+  const backend = await startQaBackendTarget({
+    workDir: runRoot.runDir,
+    repoRoot: runRoot.repoRoot,
+    target: resolvedTarget,
+    ...(options.stagingUrl !== undefined ? { stagingUrl: options.stagingUrl } : {}),
+    ...(options.bootstrapEnrollmentSecret !== undefined
+      ? { bootstrapEnrollmentSecret: options.bootstrapEnrollmentSecret }
+      : {}),
+    ...(options.env ? { env: options.env } : {}),
+  });
+  if (options.enableFaultProxy !== true) {
+    return { backend, faultProxy: null };
+  }
+  try {
+    const faultProxy = await startFaultProxy({ upstreamUrl: backend.macosServerUrl });
+    return { backend, faultProxy };
+  } catch (err) {
+    await backend.close().catch(() => undefined);
+    throw err;
+  }
+}
+
 export class DualObsidianQaCluster {
   readonly runRoot: QaRunRoot;
   readonly vaultId: string;
   readonly backend: QaBackendTarget;
-  readonly macosPeer: MacosObsidianPeer;
-  readonly linuxDockerPeer: LinuxDockerObsidianPeer;
+  readonly faultProxy: QaFaultProxy | null;
+  private activeMacosPeer: MacosObsidianPeer;
+  private activeLinuxDockerPeer: LinuxDockerObsidianPeer;
   private lastFailureArtifacts: FailureArtifactBundle | null = null;
   private closingPromise: Promise<void> | null = null;
   private closed = false;
@@ -116,8 +152,25 @@ export class DualObsidianQaCluster {
     this.runRoot = parts.runRoot;
     this.vaultId = parts.vaultId;
     this.backend = parts.backend;
-    this.macosPeer = parts.macosPeer;
-    this.linuxDockerPeer = parts.linuxDockerPeer;
+    this.faultProxy = parts.faultProxy;
+    this.activeMacosPeer = parts.macosPeer;
+    this.activeLinuxDockerPeer = parts.linuxDockerPeer;
+  }
+
+  get macosPeer(): MacosObsidianPeer {
+    return this.activeMacosPeer;
+  }
+
+  get linuxDockerPeer(): LinuxDockerObsidianPeer {
+    return this.activeLinuxDockerPeer;
+  }
+
+  replaceMacosPeer(nextPeer: MacosObsidianPeer): void {
+    this.activeMacosPeer = nextPeer;
+  }
+
+  replaceLinuxDockerPeer(nextPeer: LinuxDockerObsidianPeer): void {
+    this.activeLinuxDockerPeer = nextPeer;
   }
 
   static async start(
@@ -132,37 +185,33 @@ export class DualObsidianQaCluster {
       ...(options.repoRoot ? { repoRoot: options.repoRoot } : {}),
       env,
     });
-
     const runRoot = await createQaRunRoot({
       ...(options.repoRoot ? { repoRoot: options.repoRoot } : {}),
       ...(options.env ? { hostEnv: options.env } : {}),
     });
     const vaultId = options.vaultId ?? `vault-qa-${randomUUID().slice(0, 12)}`;
-    let backend: QaBackendTarget | null = null;
+    let started: { backend: QaBackendTarget; faultProxy: QaFaultProxy | null } | null = null;
 
     try {
-      backend = await startQaBackendTarget({
-        workDir: runRoot.runDir,
-        repoRoot: runRoot.repoRoot,
-        target: resolvedTarget,
-        ...(options.stagingUrl !== undefined ? { stagingUrl: options.stagingUrl } : {}),
-        ...(options.bootstrapEnrollmentSecret !== undefined
-          ? { bootstrapEnrollmentSecret: options.bootstrapEnrollmentSecret }
-          : {}),
-        ...(options.env ? { env: options.env } : {}),
+      started = await startClusterBackendAndProxy(runRoot, resolvedTarget, options);
+      const peers = await launchPeersWithRollback({
+        runRoot,
+        vaultId,
+        backend: started.backend,
+        faultProxy: started.faultProxy,
+        options,
       });
-      const peers = await launchPeersWithRollback({ runRoot, vaultId, backend, options });
       return new DualObsidianQaCluster({
         runRoot,
         vaultId,
-        backend,
+        backend: started.backend,
+        faultProxy: started.faultProxy,
         macosPeer: peers.macosPeer,
         linuxDockerPeer: peers.linuxDockerPeer,
       });
     } catch (err) {
-      if (backend) {
-        await backend.close().catch(() => undefined);
-      }
+      if (started?.faultProxy) await started.faultProxy.close().catch(() => undefined);
+      if (started?.backend) await started.backend.close().catch(() => undefined);
       await rm(runRoot.runDir, { recursive: true, force: true }).catch(() => undefined);
       throw err;
     }
@@ -211,6 +260,9 @@ export class DualObsidianQaCluster {
   }
 
   private async performClose(): Promise<void> {
+    if (this.faultProxy) {
+      await this.faultProxy.close().catch(() => undefined);
+    }
     const [macosClose, linuxClose] = await Promise.allSettled([
       this.macosPeer.close(),
       this.linuxDockerPeer.close(),

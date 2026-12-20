@@ -61,7 +61,11 @@ export function assertDirectObsidianLaunch(binaryPath: string, args: readonly st
   }
 }
 
-function buildMacosObsidianArgs(userDataDir: string, cdpPort: number, runId: string): string[] {
+export function buildMacosObsidianArgs(
+  userDataDir: string,
+  cdpPort: number,
+  runId: string,
+): string[] {
   return [
     `--user-data-dir=${userDataDir}`,
     `--remote-debugging-port=${cdpPort}`,
@@ -75,7 +79,7 @@ function buildMacosObsidianArgs(userDataDir: string, cdpPort: number, runId: str
   ];
 }
 
-async function terminateProcessTree(
+export async function terminateProcessTree(
   child: ChildProcess,
   pid: number,
   unregisterCleanup: () => void,
@@ -145,7 +149,7 @@ export async function spawnMacosObsidianProcess(
   return { child, pid, stdoutLog, stderrLog, unregisterCleanup };
 }
 
-function createMacosPeerHandle(params: {
+export function createMacosPeerHandle(params: {
   readonly pid: number;
   readonly deviceLabel: string;
   readonly cdpPort: number;

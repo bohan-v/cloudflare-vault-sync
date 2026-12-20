@@ -63,7 +63,7 @@ function sanitizeContainerSuffix(runId: string): string {
   return cleaned.slice(0, 32) || "peer";
 }
 
-function createLinuxPeerHandle(params: {
+export function createLinuxPeerHandle(params: {
   readonly containerName: string;
   readonly imageTag: string;
   readonly linuxVaultMode: LinuxVaultStorageMode;

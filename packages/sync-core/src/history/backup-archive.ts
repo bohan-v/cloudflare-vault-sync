@@ -186,9 +186,6 @@ async function resolveRestoreBackupKey(
   header: BackupArchiveHeader,
   options: RestoreEncryptedBackupOptions,
 ): Promise<CryptoKey> {
-  if (options.vaultMasterKey) {
-    return (await deriveVaultSubkeys(options.vaultMasterKey)).backupKey;
-  }
   if (
     header.keyMode === "passphrase" &&
     header.wrappedMasterKey &&
@@ -196,6 +193,9 @@ async function resolveRestoreBackupKey(
   ) {
     const vmk = await unwrapMasterKeyWithPassphrase(header.wrappedMasterKey, options.passphrase);
     return (await deriveVaultSubkeys(vmk)).backupKey;
+  }
+  if (options.vaultMasterKey) {
+    return (await deriveVaultSubkeys(options.vaultMasterKey)).backupKey;
   }
   throw new Error(
     header.keyMode === "passphrase"

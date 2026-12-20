@@ -119,6 +119,20 @@ function createFakeEnrollingPeer(
       if (!pred(d)) throw new Error("Predicate did not match");
       return d;
     },
+    configureBulkDeleteThreshold: async () => currentDiag(),
+    approvePendingBulkDelete: async () => currentDiag(),
+    listFileHistory: async () => [],
+    listDeletedFiles: async () => [],
+    restoreRevision: async () => ({
+      fileId: "file_fake",
+      restoredFromRev: 1,
+      targetPath: "Fake.md",
+      plainSha256: "0".repeat(64),
+      plainSize: 0,
+      diagnostics: currentDiag(),
+    }),
+    exportBackupArchive: async () => new Uint8Array(0),
+    restoreBackupArchive: async () => ({ restoredFiles: 0 }),
     vaultCreateModify: async () => undefined,
     vaultRename: async () => undefined,
     vaultDelete: async () => undefined,
