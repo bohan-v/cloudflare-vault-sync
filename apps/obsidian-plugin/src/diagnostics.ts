@@ -2,6 +2,8 @@ import type { HandshakeResponse, ProtocolVersion } from "@ocs/protocol";
 
 export type ConnectionState = "unconfigured" | "probing" | "ready" | "incompatible" | "error";
 
+export type SyncState = "idle" | "syncing" | "offline" | "revoked" | "conflict" | "error";
+
 export type SecretBackendKind = "obsidian-keychain" | "qa-profile";
 
 export interface PluginDiagnosticsSnapshot {
@@ -14,6 +16,11 @@ export interface PluginDiagnosticsSnapshot {
   readonly secretBackend: SecretBackendKind;
   readonly lastHandshake: HandshakeResponse | null;
   readonly lastError: string | null;
+  readonly enrolledDeviceId: string | null;
+  readonly syncState: SyncState;
+  readonly lastSyncedSeq: number;
+  readonly trackedFileCount: number;
+  readonly wsConnected: boolean;
 }
 
 function freezeHandshake(handshake: HandshakeResponse): HandshakeResponse {

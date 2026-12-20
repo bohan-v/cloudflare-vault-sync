@@ -133,7 +133,7 @@ describe("@ocs/protocol", () => {
     expect(
       parseHandshakeResponse({
         ...compatible,
-        serverCapabilities: ["e2ee-v1", "future-cap-v3"],
+        serverCapabilities: [...DEFAULT_HANDSHAKE_CAPABILITIES, "future-cap-v3"],
       }),
     ).toEqual(compatible);
 

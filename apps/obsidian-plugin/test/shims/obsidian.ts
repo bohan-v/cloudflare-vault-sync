@@ -134,6 +134,21 @@ export class Setting {
   }
 }
 
+export const Platform = {
+  isDesktop: true,
+  isMobile: false,
+  isDesktopApp: true,
+  isMobileApp: false,
+  isIosApp: false,
+  isAndroidApp: false,
+  isPhone: false,
+  isTablet: false,
+  isMacOS: true,
+  isWin: false,
+  isLinux: false,
+  isSafari: false,
+};
+
 export interface FakeStatusBarElement {
   textContent: string | null;
   readonly attributes: Record<string, string>;

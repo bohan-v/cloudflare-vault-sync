@@ -87,6 +87,11 @@ describe("obsidian-cloud-sync plugin", () => {
       secretBackend: "obsidian-keychain",
       lastHandshake: null,
       lastError: null,
+      enrolledDeviceId: null,
+      syncState: "idle",
+      lastSyncedSeq: 0,
+      trackedFileCount: 0,
+      wsConnected: false,
     });
 
     plugin.onunload();
@@ -259,6 +264,11 @@ describe("obsidian-cloud-sync plugin", () => {
         vaultReady: true,
       },
       lastError: null,
+      enrolledDeviceId: null,
+      syncState: "idle",
+      lastSyncedSeq: 0,
+      trackedFileCount: 0,
+      wsConnected: false,
     });
     expect(Notice.messages.at(-1)).toContain("Connected to sync server");
     expect(shim.statusBarElements[0]?.attributes["data-ocs-state"]).toBe("ready");

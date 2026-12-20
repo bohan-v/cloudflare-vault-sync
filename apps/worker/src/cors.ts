@@ -3,8 +3,9 @@ import { errorResponse } from "./http-response.js";
 const STATIC_ALLOWED_ORIGINS = new Set(["app://obsidian.md", "capacitor://localhost"]);
 const LOOPBACK_ORIGIN_RE = /^http:\/\/(?:localhost|127\.0\.0\.1)(?::([1-9]\d{0,4}))?$/;
 
-const ALLOWED_METHODS = "GET, HEAD, POST, OPTIONS";
-const ALLOWED_HEADERS = "content-type, authorization";
+const ALLOWED_METHODS = "GET, HEAD, POST, PUT, DELETE, OPTIONS";
+const ALLOWED_HEADERS = "content-type, authorization, x-cipher-sha256, idempotency-key";
+const EXPOSED_HEADERS = "x-cipher-sha256";
 const MAX_AGE_SECONDS = "86400";
 
 export function isAllowedCorsOrigin(origin: string): boolean {
@@ -59,6 +60,7 @@ export function handleCorsPreflight(request: Request): Response | null {
       "access-control-allow-origin": origin,
       "access-control-allow-methods": ALLOWED_METHODS,
       "access-control-allow-headers": ALLOWED_HEADERS,
+      "access-control-expose-headers": EXPOSED_HEADERS,
       "access-control-max-age": MAX_AGE_SECONDS,
       vary: "Origin",
     },
@@ -66,11 +68,15 @@ export function handleCorsPreflight(request: Request): Response | null {
 }
 
 export function withCorsHeaders(request: Request, response: Response): Response {
+  if (response.status === 101) {
+    return response;
+  }
   const headers = new Headers(response.headers);
   appendVaryOrigin(headers);
   const origin = request.headers.get("origin");
   if (origin !== null && isAllowedCorsOrigin(origin)) {
     headers.set("access-control-allow-origin", origin);
+    headers.set("access-control-expose-headers", EXPOSED_HEADERS);
   }
   return new Response(response.body, {
     status: response.status,

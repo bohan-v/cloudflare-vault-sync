@@ -9,7 +9,11 @@ export const CAPABILITIES = [
 
 export type Capability = (typeof CAPABILITIES)[number];
 
-export const DEFAULT_HANDSHAKE_CAPABILITIES: readonly Capability[] = ["e2ee-v1"];
+export const DEFAULT_HANDSHAKE_CAPABILITIES: readonly Capability[] = [
+  "e2ee-v1",
+  "whole-file-r2-v1",
+  "ws-hibernation-v1",
+];
 
 export const CAPABILITY_SET: ReadonlySet<Capability> = new Set<Capability>(CAPABILITIES);
 

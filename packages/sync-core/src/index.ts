@@ -69,14 +69,84 @@ export {
   wrapMasterKeyWithPassphrase,
 } from "./crypto/passphrase.js";
 export {
+  type CreatePairingCodeClientOptions,
+  createPairingCode,
+  type ListDevicesClientOptions,
+  listDevices,
+  type PairDeviceClientOptions,
+  pairDevice,
+  type RevokeDeviceClientOptions,
+  revokeDevice,
+  SyncApiError,
+} from "./enrollment-client.js";
+export {
   type HandshakeNegotiationResult,
   type NegotiateHandshakeOptions,
   negotiateHandshake,
   resolveHandshakeUrl,
 } from "./handshake-client.js";
+export {
+  type CaseCollisionGroup,
+  canonicalCaseKey,
+  detectCaseCollisions,
+  findCaseCollisionWithExisting,
+  isExcludedVaultPath,
+  MAX_PATH_SEGMENT_UTF8_BYTES,
+  MAX_VAULT_PATH_CHARS,
+  normalizeVaultPath,
+  PATH_REJECTION_REASONS,
+  type PathRejectionReason,
+  VaultPathPolicyError,
+  type VaultPathValidationResult,
+  validateVaultPath,
+} from "./path-policy.js";
 export type {
+  Clock,
   HttpTransport,
+  HttpTransportHeadersLike,
   HttpTransportRequest,
   HttpTransportResponse,
   SecretStore,
+  SyncStateSnapshot,
+  SyncStateStore,
+  TrackedFileState,
+  VaultFileStat,
+  VaultStorage,
+  VaultWriteOptions,
 } from "./ports.js";
+export {
+  decryptRevisionMetadata,
+  EchoGuard,
+  EMPTY_PLAIN_SHA256,
+  encryptRevisionMetadata,
+  InMemorySyncStateStore,
+  type RevisionMetadataEnvelope,
+} from "./revision-metadata.js";
+export { resolveServerHttpUrl, resolveServerWsUrl } from "./server-url.js";
+export {
+  type CommitRevisionClientOptions,
+  commitRevision,
+  type DownloadEncryptedBlobOptions,
+  downloadEncryptedBlob,
+  type IssueWsTicketClientOptions,
+  issueWsTicket,
+  type PullChangesClientOptions,
+  pullChanges,
+  type UploadEncryptedBlobOptions,
+  uploadEncryptedBlob,
+} from "./sync-api-client.js";
+export {
+  type SyncConflict,
+  type SyncCycleResult,
+  SyncEngine,
+  type SyncEngineOptions,
+} from "./sync-engine.js";
+export {
+  DEFAULT_LOCAL_DEBOUNCE_MS,
+  DEFAULT_MAX_CONTINUOUS_EDIT_CAP_MS,
+  DEFAULT_RECONCILE_INTERVAL_MS,
+  type SchedulerTimerHandle,
+  type SchedulerTimerHost,
+  SyncScheduler,
+  type SyncSchedulerOptions,
+} from "./sync-scheduler.js";

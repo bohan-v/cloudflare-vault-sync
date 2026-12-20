@@ -62,7 +62,7 @@ describe("@ocs/sync-core runtime & handshake client", () => {
     let capturedBody = "";
     const transport: HttpTransport = async (url, init) => {
       capturedUrl = url;
-      capturedBody = init?.body ?? "";
+      capturedBody = typeof init?.body === "string" ? init.body : "";
       return jsonTransportResponse(200, {
         compatible: true,
         negotiatedProtocolVersion: 1,

@@ -13,8 +13,7 @@ import {
   safeParseHandshakeResponse,
 } from "@ocs/protocol";
 import type { HttpTransport } from "./ports.js";
-
-const LOCAL_HTTP_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]", "host.docker.internal"]);
+import { resolveServerHttpUrl } from "./server-url.js";
 
 export interface NegotiateHandshakeOptions {
   readonly serverUrl: string;
@@ -46,30 +45,7 @@ export type HandshakeNegotiationResult =
     };
 
 export function resolveHandshakeUrl(serverUrl: string): string {
-  const trimmed = serverUrl.trim();
-  if (trimmed.length === 0) {
-    throw new RangeError("Server URL must not be empty");
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    throw new RangeError(`Invalid server URL: "${trimmed}"`);
-  }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    throw new RangeError(`Unsupported server URL protocol "${parsed.protocol}"`);
-  }
-  if (parsed.protocol === "http:" && !LOCAL_HTTP_HOSTNAMES.has(parsed.hostname.toLowerCase())) {
-    throw new RangeError("Cleartext HTTP server URLs are only allowed for local loopback hosts");
-  }
-  if (parsed.username.length > 0 || parsed.password.length > 0) {
-    throw new RangeError("Server URL must not embed credentials");
-  }
-  const basePath = parsed.pathname.replace(/\/+$/, "");
-  parsed.pathname = `${basePath}/v1/handshake`;
-  parsed.search = "";
-  parsed.hash = "";
-  return parsed.toString();
+  return resolveServerHttpUrl(serverUrl, "/v1/handshake");
 }
 
 function verifyCompatibleHandshake(

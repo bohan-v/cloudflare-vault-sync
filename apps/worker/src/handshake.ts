@@ -5,45 +5,10 @@ import {
 } from "@ocs/protocol";
 import { errorResponse, jsonResponse } from "./http-response.js";
 import type { WorkerEnv } from "./index.js";
+import { readBoundedUtf8Body } from "./request-body.js";
 import type { VaultStatusPayload } from "./vault-coordinator.js";
 
 const MAX_HANDSHAKE_BODY_BYTES = 16_384;
-const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
-
-async function readBoundedUtf8Body(request: Request, maxBytes: number): Promise<string | null> {
-  const declaredLen = request.headers.get("content-length");
-  if (declaredLen !== null) {
-    const parsedLen = Number(declaredLen);
-    if (!Number.isFinite(parsedLen) || parsedLen < 0 || parsedLen > maxBytes) {
-      return null;
-    }
-  }
-  if (!request.body) {
-    return "";
-  }
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let totalBytes = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) {
-      break;
-    }
-    totalBytes += value.byteLength;
-    if (totalBytes > maxBytes) {
-      await reader.cancel();
-      return null;
-    }
-    chunks.push(value);
-  }
-  const merged = new Uint8Array(totalBytes);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return utf8Decoder.decode(merged);
-}
 
 function isVaultStatusPayload(value: unknown): value is VaultStatusPayload {
   if (typeof value !== "object" || value === null) {

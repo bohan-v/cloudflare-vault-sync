@@ -1,9 +1,24 @@
 import { DurableObject } from "cloudflare:workers";
 import { MIN_CLIENT_FORMAT_VERSION } from "@ocs/protocol";
+import {
+  authenticateDeviceRequest,
+  handleCreatePairingCode,
+  handleListDevices,
+  handlePairDevice,
+  handleRevokeDevice,
+} from "./device-store.js";
 import { errorResponse, handleHealthRequest, jsonResponse } from "./http-response.js";
 import type { WorkerEnv } from "./index.js";
+import { handleCommitRevision, handlePullChanges } from "./revision-store.js";
+import { initializeVaultSchema, VAULT_SCHEMA_VERSION, type VaultMetaRow } from "./vault-schema.js";
+import {
+  handleHibernatedWsClose,
+  handleHibernatedWsMessage,
+  handleIssueWsTicket,
+  handleWsUpgrade,
+} from "./ws-hub.js";
 
-export const VAULT_SCHEMA_VERSION = 1 as const;
+export { VAULT_SCHEMA_VERSION };
 
 export interface VaultStatusPayload {
   readonly vaultReady: true;
@@ -11,50 +26,34 @@ export interface VaultStatusPayload {
   readonly minClientFormatVersion: number;
 }
 
-type VaultMetaRow = {
-  schema_version: number;
-  min_client_format_version: number;
-};
-
-const CREATE_VAULT_META_SQL = `
-  CREATE TABLE IF NOT EXISTS vault_meta (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    schema_version INTEGER NOT NULL,
-    min_client_format_version INTEGER NOT NULL,
-    created_at TEXT NOT NULL
-  )
-`;
-
-const SEED_VAULT_META_SQL = `
-  INSERT OR IGNORE INTO vault_meta (id, schema_version, min_client_format_version, created_at)
-  VALUES (1, ?, ?, ?)
-`;
-
 const SELECT_VAULT_META_SQL = `
-  SELECT schema_version, min_client_format_version
+  SELECT schema_version, min_client_format_version, last_vault_seq
   FROM vault_meta
   WHERE id = 1
 `;
+
+function methodNotAllowed(allow: string, endpoint: string): Response {
+  return errorResponse("method_not_allowed", `Only ${allow} allowed on ${endpoint}`, 405, {
+    headers: { allow },
+  });
+}
+
+function safeDecodeSegment(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
 
 export class VaultCoordinator extends DurableObject<WorkerEnv> {
   constructor(ctx: DurableObjectState, env: WorkerEnv) {
     super(ctx, env);
     if (typeof ctx.blockConcurrencyWhile === "function" && ctx.storage?.sql) {
       void ctx.blockConcurrencyWhile(async () => {
-        this.initializeSchema();
+        initializeVaultSchema(this.ctx.storage.sql);
       });
     }
-  }
-
-  private initializeSchema(): void {
-    const sql = this.ctx.storage.sql;
-    sql.exec(CREATE_VAULT_META_SQL);
-    sql.exec(
-      SEED_VAULT_META_SQL,
-      VAULT_SCHEMA_VERSION,
-      MIN_CLIENT_FORMAT_VERSION,
-      new Date().toISOString(),
-    );
   }
 
   private readVaultStatus(): VaultStatusPayload {
@@ -74,6 +73,67 @@ export class VaultCoordinator extends DurableObject<WorkerEnv> {
     };
   }
 
+  private dispatchDeviceSubroute(
+    request: Request,
+    vaultId: string,
+    subpath: string,
+  ): Promise<Response> | Response | null {
+    if (subpath === "/pairing-codes") {
+      return request.method === "POST"
+        ? handleCreatePairingCode(request, this.ctx, this.env)
+        : methodNotAllowed("POST", subpath);
+    }
+    if (subpath === "/devices/pair") {
+      return request.method === "POST"
+        ? handlePairDevice(request, this.ctx, vaultId)
+        : methodNotAllowed("POST", subpath);
+    }
+    if (subpath === "/devices") {
+      return request.method === "GET"
+        ? handleListDevices(request, this.ctx.storage.sql)
+        : methodNotAllowed("GET", subpath);
+    }
+    const revokeMatch = /^\/devices\/([^/]+)\/revoke$/.exec(subpath);
+    if (!revokeMatch?.[1]) return null;
+    const targetDeviceId = safeDecodeSegment(revokeMatch[1]);
+    if (targetDeviceId === null) {
+      return errorResponse("bad_request", "Malformed deviceId URI encoding", 400);
+    }
+    return request.method === "POST"
+      ? handleRevokeDevice(request, this.ctx, this.env, targetDeviceId)
+      : methodNotAllowed("POST", subpath);
+  }
+
+  private async dispatchVaultSubroute(
+    request: Request,
+    vaultId: string,
+    subpath: string,
+  ): Promise<Response> {
+    const deviceRes = this.dispatchDeviceSubroute(request, vaultId, subpath);
+    if (deviceRes !== null) return deviceRes;
+    if (subpath === "/revisions") {
+      return request.method === "POST"
+        ? handleCommitRevision(request, this.ctx, this.env, vaultId)
+        : methodNotAllowed("POST", subpath);
+    }
+    if (subpath === "/changes") {
+      return request.method === "GET"
+        ? handlePullChanges(request, this.ctx)
+        : methodNotAllowed("GET", subpath);
+    }
+    if (subpath === "/ws-ticket") {
+      return request.method === "POST"
+        ? handleIssueWsTicket(request, this.ctx)
+        : methodNotAllowed("POST", subpath);
+    }
+    if (subpath === "/ws") {
+      return request.method === "GET"
+        ? handleWsUpgrade(request, this.ctx)
+        : methodNotAllowed("GET", subpath);
+    }
+    return errorResponse("not_found", "VaultCoordinator route not found", 404);
+  }
+
   override async fetch(request: Request): Promise<Response> {
     const health = handleHealthRequest(request, "vault-coordinator");
     if (health !== null) {
@@ -88,6 +148,34 @@ export class VaultCoordinator extends DurableObject<WorkerEnv> {
       }
       return jsonResponse(this.readVaultStatus(), 200);
     }
+    if (url.pathname === "/v1/internal/auth-device") {
+      if (request.method !== "POST") {
+        return methodNotAllowed("POST", "/v1/internal/auth-device");
+      }
+      const auth = await authenticateDeviceRequest(request, this.ctx.storage.sql);
+      return auth.ok ? jsonResponse({ deviceId: auth.deviceId }, 200) : auth.response;
+    }
+
+    const vaultMatch = /^\/v1\/vaults\/([^/]+)(\/.*)$/.exec(url.pathname);
+    if (vaultMatch?.[1] && vaultMatch[2]) {
+      const vaultId = safeDecodeSegment(vaultMatch[1]);
+      if (vaultId === null) {
+        return errorResponse("bad_request", "Malformed vaultId URI encoding", 400);
+      }
+      return this.dispatchVaultSubroute(request, vaultId, vaultMatch[2]);
+    }
     return errorResponse("not_found", "VaultCoordinator route not found", 404);
+  }
+
+  override webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {
+    handleHibernatedWsMessage(this.ctx, ws, message);
+  }
+
+  override webSocketClose(ws: WebSocket, code: number, reason: string, _wasClean: boolean): void {
+    handleHibernatedWsClose(ws, code, reason);
+  }
+
+  override webSocketError(ws: WebSocket, _error: unknown): void {
+    handleHibernatedWsClose(ws, 1011, "WebSocket error");
   }
 }
