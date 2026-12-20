@@ -11,7 +11,10 @@
     }
   },
   "dependencies": {
-    "@ocs/protocol": "0.1.0"
+    "@ocs/protocol": "0.1.0",
+    "esbuild": "^0.28.2",
+    "miniflare": "^5.20261216.0",
+    "playwright-core": "^1.66.1"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.test.json"

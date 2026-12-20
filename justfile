@@ -26,3 +26,9 @@ test:
   ./node_modules/.bin/vitest run
 
 validate-pr: fmt-check lint typecheck structure build test
+
+qa-local: build
+  QA_TARGET=local ./node_modules/.bin/vitest run --config apps/qa-harness/vitest.e2e.config.ts
+
+qa-staging: build
+  QA_TARGET=staging ./node_modules/.bin/vitest run --config apps/qa-harness/vitest.e2e.config.ts

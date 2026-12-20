@@ -44,6 +44,8 @@ Enforced on every production source file (`packages/*/src/**`, `apps/*/src/**`):
 - `just build` — Compile packages, CJS plugin `dist/main.js`, and Worker bundle
 - `just test` — Run all Vitest suites
 - `just validate-pr` — Full gate: `fmt-check`, `lint`, `typecheck`, `structure`, `build`, `test`
+- `just qa-local` — Build and run Dual-Obsidian macOS + Linux Docker E2E suite against local Miniflare Worker/DO/R2
+- `just qa-staging` — Build and run Dual-Obsidian E2E suite against `QA_STAGING_URL`
 
 ## 6. Definition of Done
 
