@@ -130,6 +130,9 @@ export class InMemorySyncStateStore implements SyncStateStore {
     filesByPath: {},
     fileRevsById: {},
     pendingRemoteRecords: {},
+    pendingJournalEntries: [],
+    preservedConflictCount: 0,
+    recentConflicts: [],
   };
 
   async load(): Promise<SyncStateSnapshot> {
@@ -139,6 +142,11 @@ export class InMemorySyncStateStore implements SyncStateStore {
       filesByPath: { ...this.snapshot.filesByPath },
       fileRevsById: { ...this.snapshot.fileRevsById },
       pendingRemoteRecords: { ...(this.snapshot.pendingRemoteRecords ?? {}) },
+      pendingJournalEntries: (this.snapshot.pendingJournalEntries ?? []).map((e) => ({ ...e })),
+      preservedConflictCount: this.snapshot.preservedConflictCount ?? 0,
+      recentConflicts: (this.snapshot.recentConflicts ?? []).map((c) => ({ ...c })),
+      pausedInboundDeleteIds: [...(this.snapshot.pausedInboundDeleteIds ?? [])],
+      outboundBulkDeletePaused: this.snapshot.outboundBulkDeletePaused ?? false,
     };
   }
 
@@ -149,6 +157,11 @@ export class InMemorySyncStateStore implements SyncStateStore {
       filesByPath: { ...snapshot.filesByPath },
       fileRevsById: { ...snapshot.fileRevsById },
       pendingRemoteRecords: { ...(snapshot.pendingRemoteRecords ?? {}) },
+      pendingJournalEntries: (snapshot.pendingJournalEntries ?? []).map((e) => ({ ...e })),
+      preservedConflictCount: snapshot.preservedConflictCount ?? 0,
+      recentConflicts: (snapshot.recentConflicts ?? []).map((c) => ({ ...c })),
+      pausedInboundDeleteIds: [...(snapshot.pausedInboundDeleteIds ?? [])],
+      outboundBulkDeletePaused: snapshot.outboundBulkDeletePaused ?? false,
     };
   }
 }

@@ -17,6 +17,16 @@ export function isCompatibleServerProtocol(
 }
 
 export {
+  appendPreservedConflict,
+  formatConflictCopyPath,
+  formatConflictUtcTimestamp,
+  MAX_RECENT_CONFLICTS,
+  type PreservedConflictRecord,
+  type PreservedConflictResolution,
+  resolveUniqueConflictCopyPath,
+  sanitizeConflictDeviceShort,
+} from "./conflict/conflict-namer.js";
+export {
   AEAD_WIRE_VERSION,
   type AeadEnvelope,
   AES_GCM_IV_BYTES,
@@ -86,6 +96,47 @@ export {
   resolveHandshakeUrl,
 } from "./handshake-client.js";
 export {
+  BACKUP_ARCHIVE_MAGIC,
+  type BackupArchiveFileEntry,
+  type BackupArchiveHeader,
+  type BackupArchiveManifest,
+  type ExportEncryptedBackupOptions,
+  exportEncryptedBackup,
+  type RestoreEncryptedBackupOptions,
+  type RestoreEncryptedBackupResult,
+  restoreEncryptedBackup,
+} from "./history/backup-archive.js";
+export {
+  type DecryptedRevisionEntry,
+  type HistoryEndpointAuth,
+  type ListDeletedFilesClientOptions,
+  type ListFileRevisionsClientOptions,
+  listDeletedFiles,
+  listFileRevisions,
+  type ReadRevisionBytesOptions,
+  type RestoreRevisionOptions,
+  type RestoreRevisionResult,
+  type RunRetentionGcClientOptions,
+  readRevisionBytes,
+  restoreRevision,
+  runRetentionGc,
+} from "./history/history-client.js";
+export {
+  cloneJournalEntry,
+  type JournalEntryStage,
+  type PendingJournalEntry,
+} from "./journal/journal-types.js";
+export {
+  type ClassifiedSyncError,
+  classifySyncError,
+  computeRetryDelayMs,
+  DEFAULT_RETRY_BASE_DELAY_MS,
+  DEFAULT_RETRY_JITTER_RATIO,
+  DEFAULT_RETRY_MAX_DELAY_MS,
+  type FailureCategory,
+  type RetryBackoffOptions,
+} from "./journal/retry-policy.js";
+export {
   type CaseCollisionGroup,
   canonicalCaseKey,
   detectCaseCollisions,
@@ -122,6 +173,14 @@ export {
   InMemorySyncStateStore,
   type RevisionMetadataEnvelope,
 } from "./revision-metadata.js";
+export {
+  assertValidBulkDeleteThreshold,
+  type BulkDeleteDirection,
+  type BulkDeletePauseInfo,
+  type BulkDeleteThreshold,
+  DEFAULT_BULK_DELETE_THRESHOLD,
+  evaluateBulkDeleteGuard,
+} from "./safety/bulk-delete-guard.js";
 export { resolveServerHttpUrl, resolveServerWsUrl } from "./server-url.js";
 export {
   type CommitRevisionClientOptions,

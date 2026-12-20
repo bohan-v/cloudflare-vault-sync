@@ -1,5 +1,11 @@
 import { PROTOCOL_VERSION } from "@ocs/protocol";
-import { getSyncRuntimeMetadata, type SecretStore, type SyncRuntimeMetadata } from "@ocs/sync-core";
+import {
+  type BulkDeleteThreshold,
+  type DecryptedRevisionEntry,
+  getSyncRuntimeMetadata,
+  type SecretStore,
+  type SyncRuntimeMetadata,
+} from "@ocs/sync-core";
 import { type App, Plugin, type PluginManifest } from "obsidian";
 import { ConnectionProbeCoordinator } from "./connection-probe.js";
 import {
@@ -9,6 +15,12 @@ import {
   type SecretBackendKind,
   type SyncState,
 } from "./diagnostics.js";
+import {
+  type PluginBackupPassphraseOptions,
+  PluginRecoveryService,
+  type PluginRestoreRevisionOptions,
+  type PluginRestoreRevisionOutcome,
+} from "./recovery-service.js";
 import {
   SECRET_KEY_DEVICE_ID,
   SECRET_KEY_DEVICE_TOKEN,
@@ -33,11 +45,24 @@ import type { WebSocketFactory } from "./ws-live-client.js";
 export const PLUGIN_ID = "obsidian-cloud-sync";
 
 export { SECRET_KEY_DEVICE_ID, SECRET_KEY_DEVICE_TOKEN, SECRET_KEY_VAULT_MASTER_KEY };
+export {
+  buildVaultStateDbName,
+  IDB_DB_PREFIX,
+  IndexedDbSyncStateStore,
+  type IndexedDbSyncStateStoreOptions,
+  isIndexedDbAvailable,
+  resolveObsidianVaultBaseKey,
+} from "./idb-state-store.js";
 export type {
+  BulkDeleteThreshold,
   ConnectionState,
+  DecryptedRevisionEntry,
   ObsidianCloudSyncSettings,
   PairDeviceOptions,
+  PluginBackupPassphraseOptions,
   PluginDiagnosticsSnapshot,
+  PluginRestoreRevisionOptions,
+  PluginRestoreRevisionOutcome,
   SecretBackendKind,
   SyncState,
   WebSocketFactory,
@@ -53,6 +78,7 @@ export type ObsidianCloudSyncPluginOptions = Partial<
 export default class ObsidianCloudSyncPlugin extends Plugin {
   private readonly probeCoordinator: ConnectionProbeCoordinator;
   private readonly syncController: PluginSyncController;
+  private readonly recoveryService: PluginRecoveryService;
   private runtimeMetadata: SyncRuntimeMetadata | null = null;
   private currentSettings: ObsidianCloudSyncSettings = { ...DEFAULT_SETTINGS };
   private secretStore: SecretStore | null = null;
@@ -83,6 +109,18 @@ export default class ObsidianCloudSyncPlugin extends Plugin {
         await this.probeConnection();
       },
       ...options,
+    });
+    this.recoveryService = new PluginRecoveryService({
+      app,
+      getSettings: () => this.currentSettings,
+      getSecretStore: () => this.getSecretStore(),
+      getStateStore: () => this.syncController.getStateStore(),
+      syncNow: () => this.syncNow(),
+      getDiagnostics: () => this.getDiagnostics(),
+      onLocalFilesRestored: () => this.syncController.notifyLocalFilesRestored(),
+      ...(options.vaultStorage ? { vaultStorage: options.vaultStorage } : {}),
+      ...(options.transport ? { transport: options.transport } : {}),
+      ...(options.clock ? { clock: options.clock } : {}),
     });
   }
 
@@ -200,6 +238,38 @@ export default class ObsidianCloudSyncPlugin extends Plugin {
   async probeConnection(): Promise<PluginDiagnosticsSnapshot> {
     await this.probeCoordinator.probe(this.currentSettings.serverUrl, this.currentSettings.vaultId);
     return this.getDiagnostics();
+  }
+
+  configureBulkDeleteThreshold(threshold: BulkDeleteThreshold): void {
+    this.syncController.configureBulkDeleteThreshold(threshold);
+  }
+
+  async approvePendingBulkDelete(): Promise<PluginDiagnosticsSnapshot> {
+    await this.syncController.approvePendingBulkDelete();
+    return this.getDiagnostics();
+  }
+
+  listFileHistory(path: string): Promise<readonly DecryptedRevisionEntry[]> {
+    return this.recoveryService.listFileHistory(path);
+  }
+
+  listDeletedFiles(): Promise<readonly DecryptedRevisionEntry[]> {
+    return this.recoveryService.listDeletedFiles();
+  }
+
+  restoreRevision(options: PluginRestoreRevisionOptions): Promise<PluginRestoreRevisionOutcome> {
+    return this.recoveryService.restoreRevision(options);
+  }
+
+  exportBackupArchive(options?: PluginBackupPassphraseOptions): Promise<Uint8Array<ArrayBuffer>> {
+    return this.recoveryService.exportBackupArchive(options);
+  }
+
+  restoreBackupArchive(
+    archiveBytes: Uint8Array,
+    options?: PluginBackupPassphraseOptions,
+  ): Promise<{ readonly restoredFiles: number }> {
+    return this.recoveryService.restoreBackupArchive(archiveBytes, options);
   }
 
   private configureSecretStore(): void {

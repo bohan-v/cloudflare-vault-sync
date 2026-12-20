@@ -7,8 +7,10 @@ import {
   handlePairDevice,
   handleRevokeDevice,
 } from "./device-store.js";
+import { handleListDeletedFiles, handleListFileRevisions } from "./history-routes.js";
 import { errorResponse, handleHealthRequest, jsonResponse } from "./http-response.js";
 import type { WorkerEnv } from "./index.js";
+import { handleRunRetentionGc } from "./retention-gc.js";
 import { handleCommitRevision, handlePullChanges } from "./revision-store.js";
 import { initializeVaultSchema, VAULT_SCHEMA_VERSION, type VaultMetaRow } from "./vault-schema.js";
 import {
@@ -104,6 +106,32 @@ export class VaultCoordinator extends DurableObject<WorkerEnv> {
       : methodNotAllowed("POST", subpath);
   }
 
+  private dispatchHistorySubroute(
+    request: Request,
+    vaultId: string,
+    subpath: string,
+  ): Promise<Response> | Response | null {
+    if (subpath === "/deleted") {
+      return request.method === "GET"
+        ? handleListDeletedFiles(request, this.ctx)
+        : methodNotAllowed("GET", subpath);
+    }
+    if (subpath === "/maintenance/gc") {
+      return request.method === "POST"
+        ? handleRunRetentionGc(request, this.ctx, this.env, vaultId)
+        : methodNotAllowed("POST", subpath);
+    }
+    const fileRevMatch = /^\/files\/([^/]+)\/revisions$/.exec(subpath);
+    if (!fileRevMatch?.[1]) return null;
+    const fileId = safeDecodeSegment(fileRevMatch[1]);
+    if (fileId === null) {
+      return errorResponse("bad_request", "Malformed fileId URI encoding", 400);
+    }
+    return request.method === "GET"
+      ? handleListFileRevisions(request, this.ctx, fileId)
+      : methodNotAllowed("GET", subpath);
+  }
+
   private async dispatchVaultSubroute(
     request: Request,
     vaultId: string,
@@ -111,6 +139,8 @@ export class VaultCoordinator extends DurableObject<WorkerEnv> {
   ): Promise<Response> {
     const deviceRes = this.dispatchDeviceSubroute(request, vaultId, subpath);
     if (deviceRes !== null) return deviceRes;
+    const historyRes = this.dispatchHistorySubroute(request, vaultId, subpath);
+    if (historyRes !== null) return historyRes;
     if (subpath === "/revisions") {
       return request.method === "POST"
         ? handleCommitRevision(request, this.ctx, this.env, vaultId)

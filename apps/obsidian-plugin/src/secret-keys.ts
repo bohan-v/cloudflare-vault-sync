@@ -58,6 +58,24 @@ export async function readStoredDeviceId(
   return getFirstPresentSecret(store, DEVICE_ID_ALIASES);
 }
 
+export async function readStoredVaultMasterKey(
+  store: SecretStore,
+  expectedVaultId?: string,
+): Promise<Uint8Array<ArrayBuffer> | null> {
+  if (!(await matchesExpectedVault(store, expectedVaultId))) {
+    return null;
+  }
+  const rawVmk = await getFirstPresentSecret(store, VMK_ALIASES);
+  if (rawVmk === null) {
+    return null;
+  }
+  try {
+    return decodeVaultMasterKey(rawVmk);
+  } catch {
+    return null;
+  }
+}
+
 export async function readStoredSyncCredentials(
   store: SecretStore,
   expectedVaultId?: string,

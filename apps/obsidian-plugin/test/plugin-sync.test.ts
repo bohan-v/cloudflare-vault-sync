@@ -438,10 +438,20 @@ describe("obsidian-cloud-sync Wave 2A plugin integration (pairDevice, syncNow, b
 
     vault2.putText("Doc.md", "Peer 2 offline v2");
     await plugin2.onload();
-    const conflictDiag = await plugin2.syncNow();
-    expect(conflictDiag.syncState).toBe("conflict");
-    expect(conflictDiag.lastError).toContain("Doc.md");
-    expect(vault2.readText("Doc.md")).toBe("Peer 2 offline v2");
+    const convergedDiag = await plugin2.syncNow();
+    expect(convergedDiag.syncState).toBe("idle");
+    expect(convergedDiag.preservedConflictCount).toBe(1);
+    expect(vault2.readText("Doc.md")).toBe("Peer 1 v2");
+    const conflictCopyKey = [...vault2.files.keys()].find((k) => k.startsWith("Doc (Conflict "));
+    expect(conflictCopyKey).toBeDefined();
+    expect(vault2.readText(conflictCopyKey!)).toBe("Peer 2 offline v2");
+
+    // Blocking path-policy conflict (illegal cross-platform character) surfaces syncState="conflict"
+    vault2.putText("Bad:Name?.md", "Illegal path");
+    const blockingConflictDiag = await plugin2.syncNow();
+    expect(blockingConflictDiag.syncState).toBe("conflict");
+    expect(blockingConflictDiag.lastError).toContain("illegal characters");
+    vault2.files.delete("Bad:Name?.md");
 
     // Invalid pairing code sets error message WITHOUT falsely marking active session as "revoked"!
     await expect(

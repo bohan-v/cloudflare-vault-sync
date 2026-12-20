@@ -92,6 +92,9 @@ describe("obsidian-cloud-sync plugin", () => {
       lastSyncedSeq: 0,
       trackedFileCount: 0,
       wsConnected: false,
+      journalDepth: 0,
+      preservedConflictCount: 0,
+      pendingBulkDeleteCount: 0,
     });
 
     plugin.onunload();
@@ -269,6 +272,9 @@ describe("obsidian-cloud-sync plugin", () => {
       lastSyncedSeq: 0,
       trackedFileCount: 0,
       wsConnected: false,
+      journalDepth: 0,
+      preservedConflictCount: 0,
+      pendingBulkDeleteCount: 0,
     });
     expect(Notice.messages.at(-1)).toContain("Connected to sync server");
     expect(shim.statusBarElements[0]?.attributes["data-ocs-state"]).toBe("ready");

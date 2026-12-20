@@ -4,7 +4,8 @@ export type PeerKind = "macos" | "linux-docker";
 
 export type PeerConnectionState = "unconfigured" | "probing" | "ready" | "incompatible" | "error";
 
-export type PeerSyncState = "idle" | "syncing" | "offline" | "revoked" | "conflict" | "error";
+export type PeerSyncState =
+  "idle" | "syncing" | "offline" | "revoked" | "conflict" | "bulk_delete_paused" | "error";
 
 export type PeerSecretBackendKind = "obsidian-keychain" | "qa-profile";
 
@@ -23,6 +24,9 @@ export interface PeerDiagnosticsSnapshot {
   readonly lastSyncedSeq: number;
   readonly trackedFileCount: number;
   readonly wsConnected: boolean;
+  readonly journalDepth: number;
+  readonly preservedConflictCount: number;
+  readonly pendingBulkDeleteCount: number;
 }
 
 export interface PairPeerDeviceOptions {

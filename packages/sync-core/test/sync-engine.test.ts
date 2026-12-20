@@ -322,7 +322,7 @@ describe("@ocs/sync-core SyncEngine E2EE round-trip, dedup, tamper rejection & E
     ).rejects.toThrow(/Invalid metadata normalizedPath/);
   });
 
-  it("surfaces clean conflict status on concurrent 409 or divergent local edits without silent overwrite", async () => {
+  it("materializes deterministic conflict copies on concurrent edits and converges both peers automatically without data loss", async () => {
     const server = new FakeZeroKnowledgeServer();
     const vmk = generateVaultMasterKey();
     const storageA = new MemoryVaultStorage();
@@ -333,17 +333,21 @@ describe("@ocs/sync-core SyncEngine E2EE round-trip, dedup, tamper rejection & E
       serverUrl: "https://sync.example.com",
       vaultId: "vault-conflict",
       deviceToken: "ocs_dev_tokenA_1234567890abcdef",
+      deviceId: "dev_peerA001",
       vaultMasterKey: vmk,
       vaultStorage: storageA,
       transport: server.transport,
+      clock: { now: () => Date.UTC(2026, 3, 18, 14, 30, 25) },
     });
     const engineB = new SyncEngine({
       serverUrl: "https://sync.example.com",
       vaultId: "vault-conflict",
       deviceToken: "ocs_dev_tokenB_1234567890abcdef",
+      deviceId: "dev_peerB002",
       vaultMasterKey: vmk,
       vaultStorage: storageB,
       transport: server.transport,
+      clock: { now: () => Date.UTC(2026, 3, 18, 14, 30, 25) },
     });
 
     await engineA.syncOnce();
@@ -356,22 +360,33 @@ describe("@ocs/sync-core SyncEngine E2EE round-trip, dedup, tamper rejection & E
     await engineA.syncOnce();
     const conflictCycle = await engineB.syncOnce();
 
-    expect(conflictCycle.conflicts.length).toBeGreaterThan(0);
-    expect(conflictCycle.conflicts[0]?.path).toBe("Shared.md");
-    // Peer B's local edits are NEVER silently overwritten!
-    expect(storageB.readText("Shared.md")).toBe("Peer B divergent edit v2");
+    const expectedCopyPath = "Shared (Conflict 2026-04-18 143025 peerB002).md";
+    expect(conflictCycle.conflicts).toEqual([]);
+    expect(conflictCycle.preservedConflictCount).toBe(1);
+    expect(conflictCycle.preservedConflicts).toEqual([
+      expect.objectContaining({
+        originalPath: "Shared.md",
+        conflictCopyPath: expectedCopyPath,
+        resolution: "conflict_copy",
+      }),
+    ]);
+    // Canonical path holds winning remote head; Peer B's divergent edit is preserved in conflict copy!
+    expect(storageB.readText("Shared.md")).toBe("Peer A edit v2");
+    expect(storageB.readText(expectedCopyPath)).toBe("Peer B divergent edit v2");
 
-    // Subsequent syncOnce() STILL reports the unresolved conflict (cursor did not forget Shared.md!),
-    // while healthy sibling files continue syncing live!
+    // Peer A pulls the outbound conflict copy -> both peers converge to identical vault state!
     storageA.writeText("Healthy.md", "Healthy sibling content", 3000);
-    await engineA.syncOnce();
-    const nextCycle = await engineB.syncOnce();
+    const convergeA = await engineA.syncOnce();
+    expect(convergeA.conflicts).toEqual([]);
+    expect(storageA.readText("Shared.md")).toBe("Peer A edit v2");
+    expect(storageA.readText(expectedCopyPath)).toBe("Peer B divergent edit v2");
+
+    const nextCycleB = await engineB.syncOnce();
     expect(storageB.readText("Healthy.md")).toBe("Healthy sibling content");
-    expect(nextCycle.conflicts.some((c) => c.path === "Shared.md")).toBe(true);
-    expect(storageB.readText("Shared.md")).toBe("Peer B divergent edit v2");
+    expect(nextCycleB.conflicts).toEqual([]);
   });
 
-  it("guards uncommitted old-path edits on remote rename, guards pending local deletes on remote upsert, collapses superseded revisions on reload, and excludes customConfigDir from case collisions", async () => {
+  it("preserves old-path edits on remote rename, restores remote edits over pending local deletes, collapses superseded revisions on reload, and excludes customConfigDir from case collisions", async () => {
     const server = new FakeZeroKnowledgeServer();
     const vmk = generateVaultMasterKey();
     const storageA = new MemoryVaultStorage();
@@ -385,19 +400,23 @@ describe("@ocs/sync-core SyncEngine E2EE round-trip, dedup, tamper rejection & E
       serverUrl: "https://sync.example.com",
       vaultId: "vault-edge-cases",
       deviceToken: "ocs_dev_tokenA_1234567890abcdef",
+      deviceId: "dev_alpha",
       vaultMasterKey: vmk,
       vaultStorage: storageA,
       transport: server.transport,
       customConfigDir: ".obsidian-mobile",
+      clock: { now: () => Date.UTC(2026, 3, 18, 9, 0, 0) },
     });
     const engineB = new SyncEngine({
       serverUrl: "https://sync.example.com",
       vaultId: "vault-edge-cases",
       deviceToken: "ocs_dev_tokenB_1234567890abcdef",
+      deviceId: "dev_bravo",
       vaultMasterKey: vmk,
       vaultStorage: storageB,
       transport: server.transport,
       customConfigDir: ".obsidian-mobile",
+      clock: { now: () => Date.UTC(2026, 3, 18, 9, 0, 0) },
     });
 
     await engineA.syncOnce();
@@ -412,7 +431,7 @@ describe("@ocs/sync-core SyncEngine E2EE round-trip, dedup, tamper rejection & E
     storageA.writeText("MultiRev.md", "Rev 3 final", 3000);
     await engineA.syncOnce();
 
-    //Meanwhile Peer B locally edited Notes/MoveMe.md AND locally deleted Notes/DeleteMe.md!
+    // Meanwhile Peer B locally edited Notes/MoveMe.md AND locally deleted Notes/DeleteMe.md!
     storageB.writeText("Notes/MoveMe.md", "Peer B local uncommitted edit", 2500);
     await storageB.remove("Notes/DeleteMe.md");
 
@@ -421,19 +440,23 @@ describe("@ocs/sync-core SyncEngine E2EE round-trip, dedup, tamper rejection & E
     storageB.writeText("Appearance.json", '{"note":true}', 2500);
 
     const resB = await engineB.syncOnce();
-    // Uncommitted edit at old path is preserved (NOT deleted!) and conflict reported
-    expect(storageB.readText("Notes/MoveMe.md")).toBe("Peer B local uncommitted edit");
-    expect(resB.conflicts.some((c) => c.path === "Notes/MoveMe.md")).toBe(true);
-    // Pending local deletion is NOT silently resurrected!
-    expect(storageB.files.has("Notes/DeleteMe.md")).toBe(false);
-    expect(resB.conflicts.some((c) => c.path === "Notes/DeleteMe.md")).toBe(true);
-    // MultiRev.md fast-forwarded directly to Rev 3, and Appearance.json synced without customConfigDir collision!
+    const moveConflictCopy = "Notes/MoveMe (Conflict 2026-04-18 090000 bravo).md";
+    expect(resB.conflicts).toEqual([]);
+    // Uncommitted edit at old path is preserved in conflict copy while Archive/Moved.md lands cleanly!
+    expect(storageB.readText(moveConflictCopy)).toBe("Peer B local uncommitted edit");
+    expect(storageB.readText("Archive/Moved.md")).toBe("Original v1");
+    expect(storageB.files.has("Notes/MoveMe.md")).toBe(false);
+    // Remote edit vs local uncommitted delete materializes the newer remote edit back onto disk!
+    expect(storageB.readText("Notes/DeleteMe.md")).toBe("Remote update v2");
+    expect(resB.preservedConflictCount).toBe(2);
+    // MultiRev.md fast-forwarded directly to Rev 3, and Appearance.json + conflict copy synced!
     expect(storageB.readText("MultiRev.md")).toBe("Rev 3 final");
-    expect(resB.pushedUpserts).toBe(1);
+    expect(resB.pushedUpserts).toBe(2);
 
-    // 2. Fresh InMemorySyncStateStore reload on a vault that already holds Rev 3 on disk converges with 0 conflicts!
+    // 2. Fresh InMemorySyncStateStore reload on a vault that already holds head files converges with 0 conflicts!
     const reloadedStorage = new MemoryVaultStorage();
     reloadedStorage.writeText("Archive/Moved.md", "Original v1", 9000);
+    reloadedStorage.writeText(moveConflictCopy, "Peer B local uncommitted edit", 9000);
     reloadedStorage.writeText("Notes/DeleteMe.md", "Remote update v2", 9000);
     reloadedStorage.writeText("MultiRev.md", "Rev 3 final", 9000);
     reloadedStorage.writeText("Appearance.json", '{"note":true}', 9000);
@@ -449,7 +472,7 @@ describe("@ocs/sync-core SyncEngine E2EE round-trip, dedup, tamper rejection & E
     const reloadRes = await reloadedEngine.syncOnce();
     expect(reloadRes.conflicts).toEqual([]);
     expect(reloadRes.pushedUpserts).toBe(0);
-    expect(reloadRes.trackedFileCount).toBe(4);
+    expect(reloadRes.trackedFileCount).toBe(5);
   });
 
   it("preserves files on APFS-like case-insensitive / normalization-insensitive storage across case-only renames and NFD->NFC remote updates", async () => {

@@ -5,10 +5,12 @@
   "type": "module",
   "dependencies": {
     "@ocs/protocol": "0.1.0",
-    "@ocs/sync-core": "0.1.0"
+    "@ocs/sync-core": "0.1.0",
+    "idb": "^8.0.4"
   },
   "devDependencies": {
     "esbuild": "^0.28.2",
+    "fake-indexeddb": "^6.2.9",
     "obsidian": "^1.16.0"
   },
   "scripts": {

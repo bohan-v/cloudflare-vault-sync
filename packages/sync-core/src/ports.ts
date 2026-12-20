@@ -1,4 +1,6 @@
 import type { WireRevisionRecord } from "@ocs/protocol";
+import type { PreservedConflictRecord } from "./conflict/conflict-namer.js";
+import type { PendingJournalEntry } from "./journal/journal-types.js";
 
 export interface SecretStore {
   getSecret(key: string): Promise<string | null>;
@@ -76,6 +78,11 @@ export interface SyncStateSnapshot {
   readonly filesByPath: Readonly<Record<string, TrackedFileState>>;
   readonly fileRevsById: Readonly<Record<string, number>>;
   readonly pendingRemoteRecords?: Readonly<Record<string, WireRevisionRecord>>;
+  readonly pendingJournalEntries?: readonly PendingJournalEntry[];
+  readonly preservedConflictCount?: number;
+  readonly recentConflicts?: readonly PreservedConflictRecord[];
+  readonly pausedInboundDeleteIds?: readonly string[];
+  readonly outboundBulkDeletePaused?: boolean;
 }
 
 export interface SyncStateStore {

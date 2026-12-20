@@ -67,6 +67,9 @@ function createFakeEnrollingPeer(
     lastSyncedSeq: 0,
     trackedFileCount: 0,
     wsConnected,
+    journalDepth: 0,
+    preservedConflictCount: 0,
+    pendingBulkDeleteCount: 0,
   });
 
   return {
@@ -147,12 +150,26 @@ describe("enrollment-driver & cdp-sync-actions", () => {
       lastSyncedSeq: 4,
       trackedFileCount: 3,
       wsConnected: true,
+      journalDepth: 1,
+      preservedConflictCount: 2,
+      pendingBulkDeleteCount: 0,
     });
     expect(valid.enrolledDeviceId).toBe("dev_abc123");
     expect(valid.syncState).toBe("idle");
     expect(valid.lastSyncedSeq).toBe(4);
     expect(valid.trackedFileCount).toBe(3);
     expect(valid.wsConnected).toBe(true);
+    expect(valid.journalDepth).toBe(1);
+    expect(valid.preservedConflictCount).toBe(2);
+    expect(valid.pendingBulkDeleteCount).toBe(0);
+
+    const paused = parseDiagnosticsPayload({
+      ...valid,
+      syncState: "bulk_delete_paused",
+      pendingBulkDeleteCount: 12,
+    });
+    expect(paused.syncState).toBe("bulk_delete_paused");
+    expect(paused.pendingBulkDeleteCount).toBe(12);
 
     expect(() =>
       parseDiagnosticsPayload({

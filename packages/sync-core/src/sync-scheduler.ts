@@ -28,6 +28,7 @@ export interface SyncSchedulerOptions {
   readonly runSync: () => Promise<void>;
   readonly getLastSyncedSeq: () => number;
   readonly onBackgroundError?: (error: unknown) => void;
+  readonly retryDelayForError?: (error: unknown, attempt: number) => number | null;
   readonly localDebounceMs?: number;
   readonly maxContinuousEditCapMs?: number;
   readonly reconcileIntervalMs?: number;
@@ -39,6 +40,9 @@ export class SyncScheduler {
   private readonly runSyncFn: () => Promise<void>;
   private readonly getLastSyncedSeq: () => number;
   private readonly onBackgroundError: ((error: unknown) => void) | undefined;
+  private readonly retryDelayForError:
+    | ((error: unknown, attempt: number) => number | null)
+    | undefined;
   private readonly localDebounceMs: number;
   private readonly maxCapMs: number;
   private readonly reconcileIntervalMs: number;
@@ -49,8 +53,10 @@ export class SyncScheduler {
   private stopped = false;
   private aborted = false;
   private debounceHandle: SchedulerTimerHandle | null = null;
+  private retryHandle: SchedulerTimerHandle | null = null;
   private reconcileHandle: SchedulerTimerHandle | null = null;
   private firstBufferedMutationAt: number | null = null;
+  private consecutiveFailures = 0;
   private activeDrainPromise: Promise<void> | null = null;
   private followUpPending = false;
   private lastRunError: unknown = null;
@@ -59,6 +65,7 @@ export class SyncScheduler {
     this.runSyncFn = options.runSync;
     this.getLastSyncedSeq = options.getLastSyncedSeq;
     this.onBackgroundError = options.onBackgroundError;
+    this.retryDelayForError = options.retryDelayForError;
     this.localDebounceMs = options.localDebounceMs ?? DEFAULT_LOCAL_DEBOUNCE_MS;
     this.maxCapMs = options.maxContinuousEditCapMs ?? DEFAULT_MAX_CONTINUOUS_EDIT_CAP_MS;
     this.reconcileIntervalMs = options.reconcileIntervalMs ?? DEFAULT_RECONCILE_INTERVAL_MS;
@@ -67,9 +74,7 @@ export class SyncScheduler {
   }
 
   start(): void {
-    if (this.started || this.stopped) {
-      return;
-    }
+    if (this.started || this.stopped) return;
     this.started = true;
     const handle = this.timers.setInterval(() => {
       this.triggerBackgroundRun();
@@ -83,6 +88,7 @@ export class SyncScheduler {
     this.aborted = true;
     this.started = false;
     this.clearPendingDebounce();
+    this.clearRetryTimer();
     if (this.reconcileHandle !== null) {
       this.timers.clearInterval(this.reconcileHandle);
       this.reconcileHandle = null;
@@ -95,6 +101,7 @@ export class SyncScheduler {
     this.stopped = true;
     this.started = false;
     this.clearPendingDebounce();
+    this.clearRetryTimer();
     if (this.reconcileHandle !== null) {
       this.timers.clearInterval(this.reconcileHandle);
       this.reconcileHandle = null;
@@ -118,9 +125,8 @@ export class SyncScheduler {
   }
 
   notifyLocalMutation(): void {
-    if (this.stopped) {
-      return;
-    }
+    if (this.stopped) return;
+    this.clearRetryTimer();
     const now = this.clock.now();
     if (this.firstBufferedMutationAt === null) {
       this.firstBufferedMutationAt = now;
@@ -141,18 +147,16 @@ export class SyncScheduler {
   }
 
   notifyRemoteVaultChanged(remoteVaultSeq: number): void {
-    if (this.stopped) {
-      return;
-    }
-    if (remoteVaultSeq <= this.getLastSyncedSeq()) {
-      return;
-    }
+    if (this.stopped) return;
+    if (remoteVaultSeq <= this.getLastSyncedSeq()) return;
     this.clearPendingDebounce();
+    this.clearRetryTimer();
     this.triggerBackgroundRun();
   }
 
   async flushNow(): Promise<void> {
     this.clearPendingDebounce();
+    this.clearRetryTimer();
     const drain = this.ensureDrainRunning();
     await drain;
     if (this.lastRunError !== null) {
@@ -170,10 +174,29 @@ export class SyncScheduler {
     this.firstBufferedMutationAt = null;
   }
 
-  private triggerBackgroundRun(): void {
-    if (this.stopped) {
+  private clearRetryTimer(): void {
+    if (this.retryHandle !== null) {
+      this.timers.clearTimeout(this.retryHandle);
+      this.retryHandle = null;
+    }
+  }
+
+  private scheduleRetryIfApplicable(err: unknown): void {
+    if (this.stopped || !this.retryDelayForError || this.retryHandle !== null) {
       return;
     }
+    const delayMs = this.retryDelayForError(err, this.consecutiveFailures - 1);
+    if (delayMs === null || delayMs < 0) return;
+    const handle = this.timers.setTimeout(() => {
+      this.retryHandle = null;
+      this.triggerBackgroundRun();
+    }, delayMs);
+    handle.unref?.();
+    this.retryHandle = handle;
+  }
+
+  private triggerBackgroundRun(): void {
+    if (this.stopped) return;
     void this.ensureDrainRunning();
   }
 
@@ -194,10 +217,13 @@ export class SyncScheduler {
         this.followUpPending = false;
         try {
           await this.runSyncFn();
+          this.consecutiveFailures = 0;
           this.lastRunError = null;
         } catch (err) {
+          this.consecutiveFailures += 1;
           this.lastRunError = err;
           this.onBackgroundError?.(err);
+          this.scheduleRetryIfApplicable(err);
           break;
         }
       } while (this.followUpPending && !this.aborted);

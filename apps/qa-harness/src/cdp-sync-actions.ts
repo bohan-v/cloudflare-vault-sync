@@ -26,6 +26,7 @@ const VALID_SYNC_STATES = new Set<PeerSyncState>([
   "offline",
   "revoked",
   "conflict",
+  "bulk_delete_paused",
   "error",
 ]);
 const VALID_SECRET_BACKENDS = new Set<PeerSecretBackendKind>(["obsidian-keychain", "qa-profile"]);
@@ -75,19 +76,22 @@ function hasValidCoreFields(rec: Record<string, unknown>): boolean {
   );
 }
 
+function isNonNegativeSafeInt(val: unknown): val is number {
+  return typeof val === "number" && Number.isSafeInteger(val) && val >= 0;
+}
+
 function hasValidSyncFields(rec: Record<string, unknown>): boolean {
   const syncState = rec.syncState;
   return (
     (rec.enrolledDeviceId === null || typeof rec.enrolledDeviceId === "string") &&
     typeof syncState === "string" &&
     VALID_SYNC_STATES.has(syncState as PeerSyncState) &&
-    typeof rec.lastSyncedSeq === "number" &&
-    Number.isSafeInteger(rec.lastSyncedSeq) &&
-    rec.lastSyncedSeq >= 0 &&
-    typeof rec.trackedFileCount === "number" &&
-    Number.isSafeInteger(rec.trackedFileCount) &&
-    rec.trackedFileCount >= 0 &&
-    typeof rec.wsConnected === "boolean"
+    isNonNegativeSafeInt(rec.lastSyncedSeq) &&
+    isNonNegativeSafeInt(rec.trackedFileCount) &&
+    typeof rec.wsConnected === "boolean" &&
+    isNonNegativeSafeInt(rec.journalDepth) &&
+    isNonNegativeSafeInt(rec.preservedConflictCount) &&
+    isNonNegativeSafeInt(rec.pendingBulkDeleteCount)
   );
 }
 
@@ -124,6 +128,9 @@ export function parseDiagnosticsPayload(raw: unknown): PeerDiagnosticsSnapshot {
     lastSyncedSeq: rec.lastSyncedSeq as number,
     trackedFileCount: rec.trackedFileCount as number,
     wsConnected: rec.wsConnected as boolean,
+    journalDepth: rec.journalDepth as number,
+    preservedConflictCount: rec.preservedConflictCount as number,
+    pendingBulkDeleteCount: rec.pendingBulkDeleteCount as number,
   };
 }
 

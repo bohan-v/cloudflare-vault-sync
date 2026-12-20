@@ -1,5 +1,14 @@
-import type { WireRevisionRecord } from "@ocs/protocol";
 import type { VaultSubkeys } from "./crypto/keys.js";
+import {
+  executeJournaledDelete,
+  executeJournaledUpsert,
+  resolveCandidateFileTarget,
+} from "./journal/journal-coordinator.js";
+import {
+  advanceSeqOnCommit,
+  type MutableJournalPushState,
+  snapshotFromJournalPushState,
+} from "./journal/journal-types.js";
 import type {
   Clock,
   HttpTransport,
@@ -8,13 +17,13 @@ import type {
   TrackedFileState,
   VaultStorage,
 } from "./ports.js";
-import { commitRevision } from "./sync-api-client.js";
 import {
-  buildDeleteCommitRequest,
-  generateOpaqueSyncId,
-  type ResolvedBlobRef,
-  resolveAndSendUpsert,
-} from "./sync-blob-transfer.js";
+  type BulkDeletePauseInfo,
+  type BulkDeleteThreshold,
+  DEFAULT_BULK_DELETE_THRESHOLD,
+  evaluateBulkDeleteGuard,
+} from "./safety/bulk-delete-guard.js";
+import type { ResolvedBlobRef } from "./sync-blob-transfer.js";
 import type { SyncConflict } from "./sync-pull-inspection.js";
 import { buildOutboundScanPlan, type LocalCandidate } from "./sync-push-scan.js";
 
@@ -28,6 +37,8 @@ export interface PushExecutionContext {
   readonly clock: Clock;
   readonly pendingRenames: Map<string, string>;
   readonly blockedNormalizedPaths?: ReadonlySet<string>;
+  readonly bulkDeleteThreshold?: BulkDeleteThreshold;
+  readonly approveOutboundBulkDelete?: boolean;
   readonly transport?: HttpTransport;
   readonly signal?: AbortSignal;
   readonly customConfigDir?: string;
@@ -38,37 +49,14 @@ export interface PushSummary {
   readonly pushedDeletes: number;
   readonly uploadedBlobs: number;
   readonly deduplicatedBlobs: number;
+  readonly replayedCommits: number;
   readonly conflicts: readonly SyncConflict[];
+  readonly bulkDeletePaused: BulkDeletePauseInfo | null;
   readonly needsCatchUpPull: boolean;
 }
 
-interface MutablePushState {
-  readonly vaultId: string;
-  lastSyncedSeq: number;
-  filesByPath: Record<string, TrackedFileState>;
-  fileRevsById: Record<string, number>;
-  readonly pendingRemoteRecords: Readonly<Record<string, WireRevisionRecord>>;
-  needsCatchUpPull: boolean;
-}
-
-const toSnapshot = (s: MutablePushState): SyncStateSnapshot => ({
-  vaultId: s.vaultId,
-  lastSyncedSeq: s.lastSyncedSeq,
-  filesByPath: { ...s.filesByPath },
-  fileRevsById: { ...s.fileRevsById },
-  pendingRemoteRecords: { ...s.pendingRemoteRecords },
-});
-
-function advanceSeqAfterCommit(state: MutablePushState, committedVaultSeq: number): void {
-  if (committedVaultSeq === state.lastSyncedSeq + 1) {
-    state.lastSyncedSeq = committedVaultSeq;
-  } else if (committedVaultSeq > state.lastSyncedSeq + 1) {
-    state.needsCatchUpPull = true;
-  }
-}
-
 function applyCommittedUpsertToState(params: {
-  readonly state: MutablePushState;
+  readonly state: MutableJournalPushState;
   readonly candidate: LocalCandidate;
   readonly baseEntry: TrackedFileState | undefined;
   readonly fileId: string;
@@ -98,105 +86,134 @@ function applyCommittedUpsertToState(params: {
   state.filesByPath[candidate.normalizedPath] = tracked;
   state.fileRevsById[fileId] = fileRev;
   dedupPool.push(tracked);
-  advanceSeqAfterCommit(state, vaultSeq);
+  advanceSeqOnCommit(state, vaultSeq);
 }
 
-type UpsertStepStats = {
-  readonly committed: boolean;
-  readonly uploaded: number;
-  readonly deduplicated: number;
-};
-
-async function commitCandidateUpsert(params: {
-  readonly ctx: PushExecutionContext;
-  readonly state: MutablePushState;
-  readonly candidate: LocalCandidate;
-  readonly baseEntry: TrackedFileState | undefined;
-  readonly dedupPool: TrackedFileState[];
-  readonly conflicts: SyncConflict[];
-}): Promise<UpsertStepStats> {
-  const { ctx, state, candidate, baseEntry, dedupPool, conflicts } = params;
-  const fileId = baseEntry?.fileId ?? generateOpaqueSyncId("file");
-  const expectedBaseRev = baseEntry?.fileRev ?? 0;
-  const { outcome, finalRef } = await resolveAndSendUpsert({
-    endpoint: ctx,
-    candidate,
-    fileId,
-    expectedBaseRev,
-    dedupPool,
-  });
-  const stats = {
-    uploaded: finalRef.deduplicated ? 0 : 1,
-    deduplicated: finalRef.deduplicated ? 1 : 0,
-  };
-  if (outcome.outcome === "conflict") {
-    conflicts.push({
-      path: candidate.normalizedPath,
-      fileId,
-      reason: "remote_rev_conflict",
-      message: `Commit conflict on "${candidate.normalizedPath}" (expected rev ${expectedBaseRev}, server rev ${outcome.currentFileRev})`,
-    });
-    return { committed: false, ...stats };
-  }
-  applyCommittedUpsertToState({
-    state,
-    candidate,
-    baseEntry,
-    fileId,
-    fileRev: outcome.fileRev,
-    vaultSeq: outcome.vaultSeq,
-    finalRef,
-    dedupPool,
-  });
-  await ctx.stateStore.save(toSnapshot(state));
-  return { committed: true, ...stats };
-}
-
-async function commitTrackedDeletion(params: {
-  readonly ctx: PushExecutionContext;
-  readonly state: MutablePushState;
-  readonly missing: TrackedFileState;
-  readonly conflicts: SyncConflict[];
-}): Promise<boolean> {
-  const { ctx, state, missing, conflicts } = params;
-  const request = await buildDeleteCommitRequest({
-    endpoint: ctx,
-    missing,
-    deletedAtMs: ctx.clock.now(),
-  });
-  const outcome = await commitRevision({
-    serverUrl: ctx.serverUrl,
-    vaultId: ctx.vaultId,
-    deviceToken: ctx.deviceToken,
-    request,
-    ...(ctx.transport ? { transport: ctx.transport } : {}),
-    ...(ctx.signal ? { signal: ctx.signal } : {}),
-  });
-  if (outcome.outcome === "conflict") {
-    conflicts.push({
-      path: missing.path,
-      fileId: missing.fileId,
-      reason: "remote_rev_conflict",
-      message: `Delete conflict on "${missing.path}" (expected rev ${missing.fileRev}, server rev ${outcome.currentFileRev})`,
-    });
-    return false;
-  }
-  delete state.filesByPath[missing.path];
-  state.fileRevsById[missing.fileId] = outcome.fileRev;
-  advanceSeqAfterCommit(state, outcome.vaultSeq);
-  await ctx.stateStore.save(toSnapshot(state));
-  return true;
-}
-
-function initMutablePushState(vaultId: string, loaded: SyncStateSnapshot): MutablePushState {
+function initMutablePushState(vaultId: string, loaded: SyncStateSnapshot): MutableJournalPushState {
   return {
     vaultId,
     lastSyncedSeq: loaded.lastSyncedSeq,
     filesByPath: { ...loaded.filesByPath },
     fileRevsById: { ...loaded.fileRevsById },
     pendingRemoteRecords: { ...(loaded.pendingRemoteRecords ?? {}) },
+    pendingJournalEntries: (loaded.pendingJournalEntries ?? []).map((e) => ({ ...e })),
+    preservedConflictCount: loaded.preservedConflictCount ?? 0,
+    recentConflicts: (loaded.recentConflicts ?? []).map((c) => ({ ...c })),
+    pausedInboundDeleteIds: [...(loaded.pausedInboundDeleteIds ?? [])],
+    outboundBulkDeletePaused: loaded.outboundBulkDeletePaused ?? false,
     needsCatchUpPull: false,
   };
+}
+
+async function commitSingleCandidate(params: {
+  readonly ctx: PushExecutionContext;
+  readonly state: MutableJournalPushState;
+  readonly candidate: LocalCandidate;
+  readonly renamedFromByNewPath: ReadonlyMap<string, TrackedFileState>;
+  readonly dedupPool: TrackedFileState[];
+}) {
+  const { ctx, state, candidate, renamedFromByNewPath, dedupPool } = params;
+  const baseEntry =
+    state.filesByPath[candidate.normalizedPath] ??
+    renamedFromByNewPath.get(candidate.normalizedPath);
+  const { fileId, expectedBaseRev } = resolveCandidateFileTarget(
+    state,
+    candidate.normalizedPath,
+    baseEntry,
+  );
+  const res = await executeJournaledUpsert({
+    state,
+    stateStore: ctx.stateStore,
+    endpoint: ctx,
+    candidate,
+    fileId,
+    expectedBaseRev,
+    dedupPool,
+    clock: ctx.clock,
+  });
+  if (res.committed && res.fileRev !== undefined && res.vaultSeq !== undefined) {
+    applyCommittedUpsertToState({
+      state,
+      candidate,
+      baseEntry,
+      fileId: res.fileId,
+      fileRev: res.fileRev,
+      vaultSeq: res.vaultSeq,
+      finalRef: res.finalRef,
+      dedupPool,
+    });
+    await ctx.stateStore.save(snapshotFromJournalPushState(state));
+  }
+  return res;
+}
+
+async function checkOutboundBulkDeletePause(
+  ctx: PushExecutionContext,
+  state: MutableJournalPushState,
+  candidatePaths: readonly string[],
+  preScanTrackedCount: number,
+): Promise<BulkDeletePauseInfo | null> {
+  if (ctx.approveOutboundBulkDelete === true || candidatePaths.length === 0) {
+    if (state.outboundBulkDeletePaused) {
+      state.outboundBulkDeletePaused = false;
+      await ctx.stateStore.save(snapshotFromJournalPushState(state));
+    }
+    return null;
+  }
+  const triggered = evaluateBulkDeleteGuard({
+    direction: "outbound",
+    candidatePaths,
+    trackedCount: preScanTrackedCount,
+    threshold: ctx.bulkDeleteThreshold ?? DEFAULT_BULK_DELETE_THRESHOLD,
+    approved: false,
+  });
+  if (triggered === null && !state.outboundBulkDeletePaused) return null;
+  if (!state.outboundBulkDeletePaused) {
+    state.outboundBulkDeletePaused = true;
+    await ctx.stateStore.save(snapshotFromJournalPushState(state));
+  }
+  return (
+    triggered ?? {
+      direction: "outbound",
+      count: candidatePaths.length,
+      samplePaths: [...candidatePaths].sort().slice(0, 10),
+    }
+  );
+}
+
+async function runMissingDeletes(params: {
+  readonly ctx: PushExecutionContext;
+  readonly state: MutableJournalPushState;
+  readonly remainingMissing: readonly TrackedFileState[];
+  readonly preScanTrackedCount: number;
+}): Promise<{
+  readonly pushedDeletes: number;
+  readonly deleteReplays: number;
+  readonly bulkDeletePaused: BulkDeletePauseInfo | null;
+}> {
+  const { ctx, state, remainingMissing, preScanTrackedCount } = params;
+  const bulkDeletePaused = await checkOutboundBulkDeletePause(
+    ctx,
+    state,
+    remainingMissing.map((m) => m.path),
+    preScanTrackedCount,
+  );
+  if (bulkDeletePaused !== null) {
+    return { pushedDeletes: 0, deleteReplays: 0, bulkDeletePaused };
+  }
+  let [pushedDeletes, deleteReplays] = [0, 0];
+  for (const missing of remainingMissing) {
+    const del = await executeJournaledDelete({
+      state,
+      stateStore: ctx.stateStore,
+      endpoint: ctx,
+      missing,
+      clock: ctx.clock,
+    });
+    if (del.committed) pushedDeletes += 1;
+    if (del.replayed) deleteReplays += 1;
+  }
+  return { pushedDeletes, deleteReplays, bulkDeletePaused: null };
 }
 
 export async function executeOutboundPush(ctx: PushExecutionContext): Promise<PushSummary> {
@@ -215,33 +232,35 @@ export async function executeOutboundPush(ctx: PushExecutionContext): Promise<Pu
   });
 
   const dedupPool: TrackedFileState[] = [...preScanTracked];
-  let [pushedUpserts, pushedDeletes, uploadedBlobs, deduplicatedBlobs] = [0, 0, 0, 0];
-
+  let [pushedUpserts, uploadedBlobs, deduplicatedBlobs, replayedCommits] = [0, 0, 0, 0];
   for (const candidate of plan.changed) {
-    const baseEntry =
-      state.filesByPath[candidate.normalizedPath] ??
-      plan.renamedFromByNewPath.get(candidate.normalizedPath);
-    const res = await commitCandidateUpsert({
+    const res = await commitSingleCandidate({
       ctx,
       state,
       candidate,
-      baseEntry,
+      renamedFromByNewPath: plan.renamedFromByNewPath,
       dedupPool,
-      conflicts,
     });
     uploadedBlobs += res.uploaded;
     deduplicatedBlobs += res.deduplicated;
     if (res.committed) pushedUpserts += 1;
+    if (res.committed && res.replayed) replayedCommits += 1;
   }
-  for (const missing of plan.remainingMissing) {
-    if (await commitTrackedDeletion({ ctx, state, missing, conflicts })) pushedDeletes += 1;
-  }
+
+  const deletes = await runMissingDeletes({
+    ctx,
+    state,
+    remainingMissing: plan.remainingMissing,
+    preScanTrackedCount: preScanTracked.length,
+  });
   return {
     pushedUpserts,
-    pushedDeletes,
+    pushedDeletes: deletes.pushedDeletes,
     uploadedBlobs,
     deduplicatedBlobs,
+    replayedCommits: replayedCommits + deletes.deleteReplays,
     conflicts,
+    bulkDeletePaused: deletes.bulkDeletePaused,
     needsCatchUpPull: state.needsCatchUpPull,
   };
 }

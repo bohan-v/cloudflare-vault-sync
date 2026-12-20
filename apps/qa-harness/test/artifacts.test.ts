@@ -63,6 +63,9 @@ function createHealthyMockPeer(): ObsidianPeerHandle {
     lastSyncedSeq: 2,
     trackedFileCount: 2,
     wsConnected: true,
+    journalDepth: 0,
+    preservedConflictCount: 0,
+    pendingBulkDeleteCount: 0,
   };
   return {
     kind: "macos",
