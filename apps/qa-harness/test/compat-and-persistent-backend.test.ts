@@ -71,6 +71,7 @@ describe("compat-bundle-builder & persistent-backend", () => {
     const obsidianStub = {
       Plugin: class {},
       PluginSettingTab: class {},
+      Modal: class {},
       Setting: class {},
       Notice: class {},
       Platform: { isMacOS: true },

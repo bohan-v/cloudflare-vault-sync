@@ -1,0 +1,106 @@
+name: Release Cloudflare Worker
+
+on:
+  push:
+    tags:
+      - "worker-v*.*.*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and verify self-host Worker release bundle without publishing a GitHub Release"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-worker-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-worker:
+    name: Package & Publish Worker Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Set up just
+        uses: taiki-e/install-action@v2
+        with:
+          tool: just
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run full PR validation gate
+        run: just validate-pr
+
+      - name: Package self-host Worker bundle and verify release tag
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          just package-worker
+          VERSION="$(node -p "JSON.parse(require('node:fs').readFileSync('apps/worker/package.json', 'utf8')).version")"
+          if [ "${REF_TYPE}" = "tag" ]; then
+            node apps/worker/scripts/package-release.mjs --tag "${REF_NAME}"
+          else
+            node apps/worker/scripts/package-release.mjs --tag "worker-v${VERSION}"
+          fi
+          test -s "dist/release/worker/index.js"
+          test -s "dist/release/worker/wrangler.example.jsonc"
+          test -s "dist/release/worker/DEPLOY.md"
+          test -s "dist/release/obsidian-sync-worker-${VERSION}.zip"
+          echo "worker_version=${VERSION}" >> "${GITHUB_OUTPUT}"
+        id: pkg
+
+      - name: Upload packaged self-host Worker artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: obsidian-sync-worker-${{ steps.pkg.outputs.worker_version }}
+          if-no-files-found: error
+          path: |
+            dist/release/worker/index.js
+            dist/release/worker/wrangler.example.jsonc
+            dist/release/worker/DEPLOY.md
+            dist/release/obsidian-sync-worker-${{ steps.pkg.outputs.worker_version }}.zip
+
+      - name: Publish GitHub Release (self-host Worker bundle)
+        if: startsWith(github.ref, 'refs/tags/worker-v') && inputs.dry_run != true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          WORKER_VERSION: ${{ steps.pkg.outputs.worker_version }}
+        run: |
+          set -euo pipefail
+          PRERELEASE_ARGS=()
+          if [[ "${WORKER_VERSION}" == *-* ]]; then
+            PRERELEASE_ARGS+=("--prerelease")
+          fi
+          ASSETS=(
+            "dist/release/obsidian-sync-worker-${WORKER_VERSION}.zip"
+            "dist/release/worker/index.js"
+            "dist/release/worker/wrangler.example.jsonc"
+            "dist/release/worker/DEPLOY.md"
+          )
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" "${ASSETS[@]}" --clobber
+          else
+            gh release create "${RELEASE_TAG}" \
+              "${ASSETS[@]}" \
+              --verify-tag \
+              --latest=false \
+              --title "Obsidian Cloud Sync Worker v${WORKER_VERSION}" \
+              --generate-notes \
+              "${PRERELEASE_ARGS[@]}"
+          fi

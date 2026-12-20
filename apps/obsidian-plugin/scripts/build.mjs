@@ -1,4 +1,4 @@
-import { copyFile, mkdir } from "node:fs/promises";
+import { access, copyFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
@@ -25,6 +25,13 @@ export async function buildPlugin(options = {}) {
   });
 
   await copyFile(path.join(appDir, "manifest.json"), path.join(distDir, "manifest.json"));
+  const stylesSrc = path.join(appDir, "styles.css");
+  try {
+    await access(stylesSrc);
+    await copyFile(stylesSrc, path.join(distDir, "styles.css"));
+  } catch {
+    // Optional if building a custom appDir without styles.css.
+  }
   return { outfile };
 }
 

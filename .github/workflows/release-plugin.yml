@@ -1,0 +1,110 @@
+name: Release Obsidian Plugin
+
+on:
+  push:
+    tags:
+      - "plugin-v*.*.*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and verify plugin release bundle without publishing a GitHub Release"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-plugin-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-plugin:
+    name: Package & Publish Plugin Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Set up just
+        uses: taiki-e/install-action@v2
+        with:
+          tool: just
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run full PR validation gate
+        run: just validate-pr
+
+      - name: Package plugin release and verify BRAT/Community bundle invariants
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          just package-plugin
+          VERSION="$(node -p "JSON.parse(require('node:fs').readFileSync('manifest.json', 'utf8')).version")"
+          if [ "${REF_TYPE}" = "tag" ]; then
+            node apps/obsidian-plugin/scripts/package-release.mjs --tag "${REF_NAME}"
+          else
+            node apps/obsidian-plugin/scripts/package-release.mjs --tag "plugin-v${VERSION}"
+          fi
+          test -s "dist/release/obsidian-cloud-sync/main.js"
+          test -s "dist/release/obsidian-cloud-sync/manifest.json"
+          test -s "dist/release/obsidian-cloud-sync/styles.css"
+          test -s "dist/release/obsidian-cloud-sync/versions.json"
+          test -s "dist/release/obsidian-cloud-sync-${VERSION}.zip"
+          echo "plugin_version=${VERSION}" >> "${GITHUB_OUTPUT}"
+        id: pkg
+
+      - name: Upload packaged plugin release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: obsidian-cloud-sync-${{ steps.pkg.outputs.plugin_version }}
+          if-no-files-found: error
+          path: |
+            dist/release/obsidian-cloud-sync/main.js
+            dist/release/obsidian-cloud-sync/manifest.json
+            dist/release/obsidian-cloud-sync/styles.css
+            dist/release/obsidian-cloud-sync/versions.json
+            dist/release/obsidian-cloud-sync-${{ steps.pkg.outputs.plugin_version }}.zip
+
+      - name: Publish GitHub Release (alpha zip + BRAT + Community Directory assets)
+        if: startsWith(github.ref, 'refs/tags/plugin-v') && inputs.dry_run != true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          PLUGIN_VERSION: ${{ steps.pkg.outputs.plugin_version }}
+        run: |
+          set -euo pipefail
+          PRERELEASE_ARGS=()
+          if [[ "${PLUGIN_VERSION}" == *-* ]]; then
+            PRERELEASE_ARGS+=("--prerelease")
+          else
+            PRERELEASE_ARGS+=("--latest")
+          fi
+          ASSETS=(
+            "dist/release/obsidian-cloud-sync/main.js"
+            "dist/release/obsidian-cloud-sync/manifest.json"
+            "dist/release/obsidian-cloud-sync/styles.css"
+            "dist/release/obsidian-cloud-sync/versions.json"
+            "dist/release/obsidian-cloud-sync-${PLUGIN_VERSION}.zip"
+          )
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" "${ASSETS[@]}" --clobber
+          else
+            gh release create "${RELEASE_TAG}" \
+              "${ASSETS[@]}" \
+              --verify-tag \
+              --title "Obsidian Cloud Sync Plugin v${PLUGIN_VERSION}" \
+              --generate-notes \
+              "${PRERELEASE_ARGS[@]}"
+          fi

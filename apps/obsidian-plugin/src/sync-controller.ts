@@ -59,12 +59,10 @@ export class PluginSyncController {
   notifyLocalFilesRestored(): void {
     this.session?.scheduler.notifyLocalMutation();
   }
-
   private isHalted(): boolean {
     const s = this.telemetry.syncState;
     return this.unloaded || s === "revoked" || s === "upgrade_required";
   }
-
   configureBulkDeleteThreshold(threshold: BulkDeleteThreshold): void {
     this.session?.engine.configureBulkDeleteThreshold(
       this.telemetry.setBulkDeleteThreshold(threshold),
@@ -84,8 +82,8 @@ export class PluginSyncController {
   handleHandshakeEvaluated(handshake: HandshakeResponse | null, probeError: string | null): void {
     const action = this.telemetry.evaluateHandshake(handshake);
     if (action === "upgrade_required") {
-      this.opts.onSyncError(probeError);
       this.teardownActiveSession();
+      this.opts.onSyncError(probeError);
     } else if (action === "cleared") {
       this.opts.onSyncError(null);
     }
@@ -107,8 +105,11 @@ export class PluginSyncController {
       return false;
     }
     if (rebound.savedSnapshot) this.telemetry.applySavedSnapshot(rebound.savedSnapshot);
-    this.telemetry.enrolledDeviceId = rebound.enrolledDeviceId;
-    this.boundVaultId = rebound.boundVaultId;
+    [this.telemetry.enrolledDeviceId, this.boundVaultId] = [
+      rebound.enrolledDeviceId,
+      rebound.boundVaultId,
+    ];
+    if (!this.unloaded) this.opts.onDiagnosticsChange?.();
     return rebound.boundVaultId !== null;
   }
 
@@ -187,11 +188,10 @@ export class PluginSyncController {
     const { serverUrl, vaultId, selectiveCheckout } = this.opts.getSettings();
     const [cleanUrl, cleanVault] = [serverUrl.trim(), vaultId.trim()];
     const fmt = resolveEffectiveClientFormatVersion(this.opts) ?? 1;
-    if (
-      this.session &&
-      (!this.session.key.startsWith(`${cleanUrl}|${cleanVault}|`) ||
-        !this.session.key.endsWith(`|v${fmt}`))
-    ) {
+    const keyMismatch =
+      !this.session?.key.startsWith(`${cleanUrl}|${cleanVault}|`) ||
+      !this.session.key.endsWith(`|v${fmt}`);
+    if (this.session && keyMismatch) {
       this.teardownActiveSession();
     } else if (this.session) {
       this.session.engine.configureSelectiveCheckout(
@@ -269,6 +269,7 @@ export class PluginSyncController {
     const isStale = () => this.isHalted() || this.session?.engine !== engine;
     if (isStale()) return;
     this.telemetry.syncState = "syncing";
+    if (!this.unloaded) this.opts.onDiagnosticsChange?.();
     if (this.telemetry.pendingBulkApproval) {
       engine.approvePendingBulkDelete();
       this.telemetry.pendingBulkApproval = false;
@@ -281,8 +282,8 @@ export class PluginSyncController {
 
   private applySyncFailure(err: unknown): void {
     const { message, isRevoked, isUpgradeRequired } = this.telemetry.applyError(err);
-    this.opts.onSyncError(message);
     if (isRevoked || isUpgradeRequired) this.teardownActiveSession();
+    this.opts.onSyncError(message);
     if (isUpgradeRequired && !this.unloaded) {
       void this.opts.runHandshakeProbe().catch(() => undefined);
     }

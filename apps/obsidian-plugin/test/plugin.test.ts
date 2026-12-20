@@ -246,6 +246,11 @@ describe("obsidian-cloud-sync plugin", () => {
       "Vault ID",
       "Device label",
       "Verify connection",
+      "Pair device",
+      "Sync status & recovery",
+      "Included folders",
+      "Excluded folders",
+      "Apply selective checkout",
     ]);
 
     await container.controls[0]?.onTextChange?.("http://127.0.0.1:8788/");

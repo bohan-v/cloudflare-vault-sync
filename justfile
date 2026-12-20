@@ -22,6 +22,12 @@ structure:
 build:
   npm run build
 
+package-plugin: build
+  node apps/obsidian-plugin/scripts/package-release.mjs
+
+package-worker: build
+  node apps/worker/scripts/package-release.mjs
+
 test:
   ./node_modules/.bin/vitest run
 

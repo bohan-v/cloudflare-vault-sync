@@ -1,80 +1,56 @@
 import {
-  type BulkDeleteThreshold,
-  type DecryptedRevisionEntry,
   getSyncRuntimeMetadata,
   normalizeSelectiveCheckoutPolicy,
   type SecretStore,
-  type SelectiveCheckoutPolicy,
   type SyncRuntimeMetadata,
-  type UpdateSelectiveCheckoutOptions,
 } from "@ocs/sync-core";
 import { type App, Plugin, type PluginManifest } from "obsidian";
-import { ConnectionProbeCoordinator } from "./connection-probe.js";
+import type { ConnectionProbeCoordinator } from "./connection-probe.js";
+import { buildPluginDiagnosticsSnapshot } from "./diagnostics.js";
 import {
-  buildPluginDiagnosticsSnapshot,
-  type ConnectionState,
-  type PluginDiagnosticsSnapshot,
-  type SecretBackendKind,
-  type SyncState,
-} from "./diagnostics.js";
+  openPluginDevicePairingModal,
+  openPluginSyncInspector,
+  registerCloudSyncCommands,
+} from "./plugin-commands.js";
 import {
+  type BulkDeleteThreshold,
+  createPluginCoordinators,
+  type DecryptedRevisionEntry,
+  type DevicePairingModal,
+  type ObsidianCloudSyncPluginOptions,
+  type ObsidianCloudSyncSettings,
+  type ObsidianCloudSyncSettingsPatch,
+  type PairDeviceOptions,
   type PluginBackupPassphraseOptions,
-  PluginRecoveryService,
+  type PluginDiagnosticsSnapshot,
   type PluginRestoreRevisionOptions,
   type PluginRestoreRevisionOutcome,
-} from "./recovery-service.js";
+  type SecretBackendKind,
+  type SelectiveCheckoutPolicy,
+  type SyncInspectorModal,
+  SyncStatusBar,
+  type UpdateSelectiveCheckoutOptions,
+} from "./plugin-wiring.js";
+import type { PluginRecoveryService } from "./recovery-service.js";
 import { createPluginSecretStore, type ObsidianSecretStorageLike } from "./secret-store.js";
 import {
   applySettingsPatch,
   clonePublicSettings,
   DEFAULT_SETTINGS,
   normalizeSettings,
-  type ObsidianCloudSyncSettings,
-  type ObsidianCloudSyncSettingsPatch,
   ObsidianCloudSyncSettingTab,
   serializeSettingsForSave,
 } from "./settings.js";
-import { SyncStatusBar } from "./status-bar.js";
-import {
-  type PairDeviceOptions,
-  PluginSyncController,
-  type PluginSyncControllerOptions,
-} from "./sync-controller.js";
-import type { WebSocketFactory } from "./ws-live-client.js";
+import type { PluginSyncController } from "./sync-controller.js";
 
 export const PLUGIN_ID = "obsidian-cloud-sync";
-
-export * from "./idb-state-store.js";
-export * from "./secret-keys.js";
-export type {
-  BulkDeleteThreshold,
-  ConnectionState,
-  DecryptedRevisionEntry,
-  ObsidianCloudSyncSettings,
-  ObsidianCloudSyncSettingsPatch,
-  PairDeviceOptions,
-  PluginBackupPassphraseOptions,
-  PluginDiagnosticsSnapshot,
-  PluginRestoreRevisionOptions,
-  PluginRestoreRevisionOutcome,
-  SecretBackendKind,
-  SelectiveCheckoutPolicy,
-  SyncState,
-  UpdateSelectiveCheckoutOptions,
-  WebSocketFactory,
-};
-
-export type ObsidianCloudSyncPluginOptions = Partial<
-  Omit<
-    PluginSyncControllerOptions,
-    "app" | "getSettings" | "getSecretStore" | "onSyncError" | "runHandshakeProbe"
-  >
->;
+export * from "./plugin-wiring.js";
 
 export default class ObsidianCloudSyncPlugin extends Plugin {
   private readonly probeCoordinator: ConnectionProbeCoordinator;
   private readonly syncController: PluginSyncController;
   private readonly recoveryService: PluginRecoveryService;
+  private readonly diagnosticsListeners = new Set<() => void>();
   private runtimeMetadata: SyncRuntimeMetadata | null = null;
   private currentSettings: ObsidianCloudSyncSettings = { ...DEFAULT_SETTINGS };
   private secretStore: SecretStore | null = null;
@@ -86,47 +62,23 @@ export default class ObsidianCloudSyncPlugin extends Plugin {
 
   constructor(app: App, manifest: PluginManifest, options: ObsidianCloudSyncPluginOptions = {}) {
     super(app, manifest);
-    this.probeCoordinator = new ConnectionProbeCoordinator({
-      clientPluginVersion: manifest.version,
-      getClientFormatVersion: () =>
-        options.clientFormatVersion ??
-        (this.currentSettings.qaMode === true
-          ? this.currentSettings.qaClientFormatVersion
-          : undefined),
-      ...options,
-      onStateUpdated: (state, probeErr, handshake) => {
-        if (state === "ready" || state === "incompatible") {
-          this.syncController.handleHandshakeEvaluated(handshake, probeErr);
-        }
-        this.statusBar.update(state, this.syncError ?? probeErr);
-      },
-    });
-    this.syncController = new PluginSyncController({
+    const coordinators = createPluginCoordinators({
       app,
+      manifest,
+      options,
       getSettings: () => this.currentSettings,
       getSecretStore: () => this.getSecretStore(),
-      onSyncError: (msg) => {
+      setSyncError: (msg) => {
         this.syncError = msg;
-        const { connectionState, probeError } = this.probeCoordinator.getState();
-        this.statusBar.update(connectionState, this.syncError ?? probeError);
       },
-      runHandshakeProbe: async () => {
-        const cur = this.probeCoordinator.getState().connectionState;
-        if (cur === "probing" || cur === "incompatible") return false;
-        return (await this.probeConnection()).connectionState !== "probing";
-      },
-      ...options,
-    });
-    this.recoveryService = new PluginRecoveryService({
-      app,
-      getSettings: () => this.currentSettings,
-      getSecretStore: () => this.getSecretStore(),
-      getStateStore: () => this.syncController.getStateStore(),
+      notifyDiagnosticsChanged: () => this.notifyDiagnosticsChanged(),
+      probeConnection: () => this.probeConnection(),
       syncNow: () => this.syncNow(),
       getDiagnostics: () => this.getDiagnostics(),
-      onLocalFilesRestored: () => this.syncController.notifyLocalFilesRestored(),
-      ...options,
     });
+    this.probeCoordinator = coordinators.probeCoordinator;
+    this.syncController = coordinators.syncController;
+    this.recoveryService = coordinators.recoveryService;
   }
 
   override async onload(): Promise<void> {
@@ -139,37 +91,26 @@ export default class ObsidianCloudSyncPlugin extends Plugin {
     this.configureSecretStore();
     if (this.unloaded) return;
 
-    this.statusBar = new SyncStatusBar(
-      typeof this.addStatusBarItem === "function" ? this.addStatusBarItem() : null,
-    );
-    const { connectionState, probeError } = this.probeCoordinator.getState();
-    this.statusBar.update(connectionState, this.syncError ?? probeError);
+    this.statusBar.dispose();
+    const statusEl = typeof this.addStatusBarItem === "function" ? this.addStatusBarItem() : null;
+    this.statusBar = new SyncStatusBar(statusEl, {
+      onOpenInspector: () => this.openSyncInspector(),
+    });
+    this.notifyDiagnosticsChanged();
     if (typeof this.addSettingTab === "function") {
       this.addSettingTab(new ObsidianCloudSyncSettingTab(this.app, this, this));
     }
-    this.registerPluginCommands();
+    registerCloudSyncCommands(this, this);
     const autoStarted = await this.syncController.initializeOnLoad();
     if (!autoStarted && this.currentSettings.serverUrl.trim().length > 0) {
       void this.probeConnection();
     }
   }
 
-  private registerPluginCommands(): void {
-    if (typeof this.addCommand !== "function") return;
-    this.addCommand({
-      id: "verify-connection",
-      name: "Verify sync server connection",
-      callback: () => void this.probeConnection(),
-    });
-    this.addCommand({
-      id: "sync-now",
-      name: "Sync vault now",
-      callback: () => void this.syncNow(),
-    });
-  }
-
   override onunload(): void {
     this.unloaded = true;
+    this.statusBar.dispose();
+    this.diagnosticsListeners.clear();
     this.probeCoordinator.stop();
     this.syncController.shutdown();
     this.runtimeMetadata = null;
@@ -182,33 +123,52 @@ export default class ObsidianCloudSyncPlugin extends Plugin {
   getSettings(): ObsidianCloudSyncSettings {
     return clonePublicSettings(this.currentSettings);
   }
-
   getSecretStore(): SecretStore {
     if (!this.secretStore) this.configureSecretStore();
     if (!this.secretStore) throw new Error("SecretStore failed to initialize");
     return this.secretStore;
   }
-
-  updateSettings(patch: ObsidianCloudSyncSettingsPatch): Promise<void> {
-    this.currentSettings = applySettingsPatch(this.currentSettings, patch);
-    const run = async () => {
-      await this.persistCurrentSettings();
-      await this.syncController.handleSettingsUpdated();
-    };
-    const next = this.settingsChain.then(run, run);
-    this.settingsChain = next.catch(() => undefined);
+  subscribeDiagnostics(listener: () => void): () => void {
+    this.diagnosticsListeners.add(listener);
+    return () => void this.diagnosticsListeners.delete(listener);
+  }
+  openSyncInspector(): SyncInspectorModal {
+    return openPluginSyncInspector(this.app, this);
+  }
+  openDevicePairingModal(onPaired?: () => void): DevicePairingModal {
+    return openPluginDevicePairingModal(this.app, this, onPaired);
+  }
+  private enqueueSettingsWork<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.settingsChain.then(work, work);
+    this.settingsChain = next.catch(() => undefined).then(() => undefined);
     return next;
   }
 
-  async updateSelectiveCheckout(
+  updateSettings(patch: ObsidianCloudSyncSettingsPatch): Promise<void> {
+    this.currentSettings = applySettingsPatch(this.currentSettings, patch);
+    this.notifyDiagnosticsChanged();
+    return this.enqueueSettingsWork(async () => {
+      await this.persistCurrentSettings();
+      await this.syncController.handleSettingsUpdated();
+      this.notifyDiagnosticsChanged();
+    });
+  }
+
+  updateSelectiveCheckout(
     policy: SelectiveCheckoutPolicy,
     options?: UpdateSelectiveCheckoutOptions,
   ): Promise<PluginDiagnosticsSnapshot> {
     const normalized = normalizeSelectiveCheckoutPolicy(policy);
-    this.currentSettings = { ...this.currentSettings, selectiveCheckout: normalized };
-    await this.persistCurrentSettings();
-    await this.syncController.applySelectiveCheckout(normalized, options);
-    return this.getDiagnostics();
+    this.currentSettings = applySettingsPatch(this.currentSettings, {
+      selectiveCheckout: normalized,
+    });
+    this.notifyDiagnosticsChanged();
+    return this.enqueueSettingsWork(async () => {
+      await this.persistCurrentSettings();
+      await this.syncController.applySelectiveCheckout(normalized, options);
+      this.notifyDiagnosticsChanged();
+      return this.getDiagnostics();
+    });
   }
 
   getDiagnostics(): PluginDiagnosticsSnapshot {
@@ -230,42 +190,33 @@ export default class ObsidianCloudSyncPlugin extends Plugin {
     await this.syncController.pairDevice(options);
     return this.getDiagnostics();
   }
-
   async syncNow(): Promise<PluginDiagnosticsSnapshot> {
     await this.syncController.syncNow();
     return this.getDiagnostics();
   }
-
   async probeConnection(): Promise<PluginDiagnosticsSnapshot> {
     await this.probeCoordinator.probe(this.currentSettings.serverUrl, this.currentSettings.vaultId);
     return this.getDiagnostics();
   }
-
   configureBulkDeleteThreshold(threshold: BulkDeleteThreshold): void {
     this.syncController.configureBulkDeleteThreshold(threshold);
   }
-
   async approvePendingBulkDelete(): Promise<PluginDiagnosticsSnapshot> {
     await this.syncController.approvePendingBulkDelete();
     return this.getDiagnostics();
   }
-
   listFileHistory(path: string): Promise<readonly DecryptedRevisionEntry[]> {
     return this.recoveryService.listFileHistory(path);
   }
-
   listDeletedFiles(): Promise<readonly DecryptedRevisionEntry[]> {
     return this.recoveryService.listDeletedFiles();
   }
-
   restoreRevision(options: PluginRestoreRevisionOptions): Promise<PluginRestoreRevisionOutcome> {
     return this.recoveryService.restoreRevision(options);
   }
-
   exportBackupArchive(options?: PluginBackupPassphraseOptions): Promise<Uint8Array<ArrayBuffer>> {
     return this.recoveryService.exportBackupArchive(options);
   }
-
   restoreBackupArchive(
     archiveBytes: Uint8Array,
     options?: PluginBackupPassphraseOptions,
@@ -273,10 +224,14 @@ export default class ObsidianCloudSyncPlugin extends Plugin {
     return this.recoveryService.restoreBackupArchive(archiveBytes, options);
   }
 
+  private notifyDiagnosticsChanged(): void {
+    if (this.unloaded) return;
+    this.statusBar.updateDiagnostics(this.getDiagnostics());
+    for (const listener of this.diagnosticsListeners) listener();
+  }
   private async persistCurrentSettings(): Promise<void> {
-    if (typeof this.saveData === "function") {
+    if (typeof this.saveData === "function")
       await this.saveData(serializeSettingsForSave(this.currentSettings));
-    }
   }
 
   private configureSecretStore(): void {

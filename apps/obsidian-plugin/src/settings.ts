@@ -1,6 +1,17 @@
-import { normalizeSelectiveCheckoutPolicy, type SelectiveCheckoutPolicy } from "@ocs/sync-core";
-import { type App, Notice, type Plugin, PluginSettingTab, Setting } from "obsidian";
+import {
+  normalizeSelectiveCheckoutPolicy,
+  type SelectiveCheckoutPolicy,
+  type UpdateSelectiveCheckoutOptions,
+} from "@ocs/sync-core";
+import { type App, type Plugin, PluginSettingTab } from "obsidian";
 import type { PluginDiagnosticsSnapshot } from "./diagnostics.js";
+import {
+  formatCheckoutPrefixInput,
+  parseCheckoutPrefixInput,
+  renderPluginSettingsTab,
+} from "./ui/settings-tab-view.js";
+
+export { formatCheckoutPrefixInput, parseCheckoutPrefixInput };
 
 export interface ObsidianCloudSyncSettings {
   serverUrl: string;
@@ -170,40 +181,12 @@ export interface SettingsHost {
   getSettings(): ObsidianCloudSyncSettings;
   updateSettings(patch: ObsidianCloudSyncSettingsPatch): Promise<void>;
   probeConnection(): Promise<PluginDiagnosticsSnapshot>;
-}
-
-function formatProbeFeedback(snapshot: PluginDiagnosticsSnapshot): string {
-  if (snapshot.connectionState === "ready") {
-    return `Connected to sync server (protocol v${snapshot.protocolVersion}).`;
-  }
-  if (snapshot.connectionState === "unconfigured") {
-    return "Configure a Server URL before verifying connection.";
-  }
-  return snapshot.lastError
-    ? `Sync connection ${snapshot.connectionState}: ${snapshot.lastError}`
-    : `Sync connection ${snapshot.connectionState}.`;
-}
-
-interface TextSettingDescriptor {
-  readonly name: string;
-  readonly desc: string;
-  readonly placeholder: string;
-  readonly value: string;
-  readonly onSave: (value: string) => Promise<void>;
-}
-
-function addTextSetting(containerEl: HTMLElement, descriptor: TextSettingDescriptor): void {
-  new Setting(containerEl)
-    .setName(descriptor.name)
-    .setDesc(descriptor.desc)
-    .addText((text) => {
-      text
-        .setPlaceholder(descriptor.placeholder)
-        .setValue(descriptor.value)
-        .onChange(async (value) => {
-          await descriptor.onSave(value);
-        });
-    });
+  updateSelectiveCheckout?(
+    policy: SelectiveCheckoutPolicy,
+    options?: UpdateSelectiveCheckoutOptions,
+  ): Promise<PluginDiagnosticsSnapshot>;
+  openDevicePairingModal?(onPaired?: () => void): void;
+  openSyncInspector?(): void;
 }
 
 export class ObsidianCloudSyncSettingTab extends PluginSettingTab {
@@ -215,49 +198,6 @@ export class ObsidianCloudSyncSettingTab extends PluginSettingTab {
   }
 
   override display(): void {
-    const { containerEl } = this;
-    if (typeof (containerEl as { empty?: () => void }).empty === "function") {
-      containerEl.empty();
-    } else {
-      containerEl.textContent = "";
-    }
-
-    const current = this.host.getSettings();
-    addTextSetting(containerEl, {
-      name: "Server URL",
-      desc: "HTTPS (or local HTTP) base URL of your Obsidian Cloud Sync Worker.",
-      placeholder: "https://sync.example.com",
-      value: current.serverUrl,
-      onSave: (serverUrl) => this.host.updateSettings({ serverUrl }),
-    });
-    addTextSetting(containerEl, {
-      name: "Vault ID",
-      desc: "Logical vault identifier routed to its isolated Durable Object.",
-      placeholder: "vault-main",
-      value: current.vaultId,
-      onSave: (vaultId) => this.host.updateSettings({ vaultId }),
-    });
-    addTextSetting(containerEl, {
-      name: "Device label",
-      desc: "Human-readable label identifying this device.",
-      placeholder: "MacBook Pro",
-      value: current.deviceLabel,
-      onSave: (deviceLabel) => this.host.updateSettings({ deviceLabel }),
-    });
-
-    new Setting(containerEl)
-      .setName("Verify connection")
-      .setDesc("Run capability and format handshake against the configured server.")
-      .addButton((button) => {
-        button.setButtonText("Verify connection").onClick(async () => {
-          button.setDisabled(true);
-          try {
-            const snapshot = await this.host.probeConnection();
-            new Notice(formatProbeFeedback(snapshot));
-          } finally {
-            button.setDisabled(false);
-          }
-        });
-      });
+    renderPluginSettingsTab(this.containerEl, this.host);
   }
 }

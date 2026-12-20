@@ -3,15 +3,12 @@ import {
   type Clock,
   classifySyncError,
   computeRetryDelayMs,
-  createEmptySyncStateSnapshot,
   type HttpTransport,
-  migrateSyncStateSnapshot,
   type SchedulerTimerHost,
   type SecretStore,
   type SelectiveCheckoutPolicy,
   SyncEngine,
   SyncScheduler,
-  type SyncStateSnapshot,
   type SyncStateStore,
   type VaultStorage,
 } from "@ocs/sync-core";
@@ -19,18 +16,23 @@ import type { App } from "obsidian";
 import type { SyncTelemetryTracker } from "./diagnostics.js";
 import type { ObsidianCloudSyncSettings } from "./settings.js";
 import {
+  createVaultScopedStateStore,
+  resetStateStoreOnVaultChange,
+} from "./vault-state-binding.js";
+import {
   attachVaultMutationListeners,
   resolvePluginVaultStorage,
 } from "./vault-storage-adapter.js";
 import { type WebSocketFactory, WsLiveClient } from "./ws-live-client.js";
 
-export { resolvePluginVaultStorage };
+export { createVaultScopedStateStore, resetStateStoreOnVaultChange, resolvePluginVaultStorage };
 
 export interface PluginSyncControllerOptions {
   readonly app: App;
   readonly getSettings: () => ObsidianCloudSyncSettings;
   readonly getSecretStore: () => SecretStore;
   readonly onSyncError: (message: string | null) => void;
+  readonly onDiagnosticsChange?: () => void;
   readonly runHandshakeProbe: () => Promise<boolean>;
   readonly clientFormatVersion?: number;
   readonly transport?: HttpTransport;
@@ -111,45 +113,6 @@ function wireSessionListeners(params: {
     detachVault();
     detachVisibility();
   };
-}
-
-export function createVaultScopedStateStore(params: {
-  readonly baseStore: SyncStateStore;
-  readonly vaultId: string;
-  readonly isSessionActive: () => boolean;
-  readonly onStateSaved?: (snapshot: SyncStateSnapshot) => void;
-}): SyncStateStore {
-  const { baseStore, vaultId, isSessionActive, onStateSaved } = params;
-  return {
-    async load(): Promise<SyncStateSnapshot> {
-      const snap = await baseStore.load();
-      if (snap.vaultId !== undefined && snap.vaultId !== vaultId) {
-        return createEmptySyncStateSnapshot(vaultId);
-      }
-      return migrateSyncStateSnapshot(snap, vaultId);
-    },
-    async save(next: SyncStateSnapshot): Promise<void> {
-      if (!isSessionActive()) return;
-      const tagged = migrateSyncStateSnapshot({ ...next, vaultId }, vaultId);
-      await baseStore.save(tagged);
-      onStateSaved?.(tagged);
-    },
-  };
-}
-
-export async function resetStateStoreOnVaultChange(
-  baseStore: SyncStateStore,
-  nextVaultId: string,
-  previousBoundVaultId: string | null,
-): Promise<boolean> {
-  const prev = await baseStore.load();
-  const mismatch =
-    (prev.vaultId !== undefined && prev.vaultId !== nextVaultId) ||
-    (previousBoundVaultId !== null && previousBoundVaultId !== nextVaultId);
-  if (mismatch) {
-    await baseStore.save(createEmptySyncStateSnapshot(nextVaultId));
-  }
-  return mismatch;
 }
 
 export function disposeSyncSession(
@@ -242,19 +205,51 @@ export interface BindManagedSyncSessionParams {
   readonly onTeardown: () => void;
 }
 
+function buildManagedWsAndErrorCallbacks(
+  params: BindManagedSyncSessionParams,
+  getSession: () => ActiveSyncSession | null,
+) {
+  const { telemetry, baseOpts } = params;
+  return {
+    onWsConnectionChange: (connected: boolean) => {
+      telemetry.wsConnected = connected;
+      if (!params.isUnloaded()) baseOpts.onDiagnosticsChange?.();
+      if (connected && telemetry.syncState === "offline" && !params.isUnloaded()) {
+        void getSession()
+          ?.scheduler.flushNow()
+          .catch(() => undefined);
+      }
+    },
+    onRevoked: (reason: string) => {
+      telemetry.syncState = "revoked";
+      params.onTeardown();
+      baseOpts.onSyncError(reason);
+    },
+    onUpgradeRequired: (minVersion: number | null, reason: string) => {
+      telemetry.enterUpgradeRequired(minVersion);
+      params.onTeardown();
+      baseOpts.onSyncError(reason);
+      if (!params.isUnloaded()) void baseOpts.runHandshakeProbe().catch(() => undefined);
+    },
+  };
+}
+
 export function bindManagedSyncSession(params: BindManagedSyncSessionParams): ActiveSyncSession {
-  const { telemetry } = params;
+  const { telemetry, baseOpts } = params;
   let created: ActiveSyncSession | null = null;
   const scopedStore = createVaultScopedStateStore({
     baseStore: params.baseStateStore,
     vaultId: params.vaultId,
     isSessionActive: () => created !== null && params.isCurrentSession(created),
-    onStateSaved: (snap) => telemetry.applySavedSnapshot(snap),
+    onStateSaved: (snap) => {
+      telemetry.applySavedSnapshot(snap);
+      if (!params.isUnloaded()) baseOpts.onDiagnosticsChange?.();
+    },
   });
   const deviceId = telemetry.enrolledDeviceId;
-  const clientFormatVersion = resolveEffectiveClientFormatVersion(params.baseOpts);
+  const clientFormatVersion = resolveEffectiveClientFormatVersion(baseOpts);
   created = createActiveSyncSession({
-    ...params.baseOpts,
+    ...baseOpts,
     ...(clientFormatVersion !== undefined ? { clientFormatVersion } : {}),
     serverUrl: params.serverUrl,
     vaultId: params.vaultId,
@@ -267,25 +262,7 @@ export function bindManagedSyncSession(params: BindManagedSyncSessionParams): Ac
     runEngineCycle: params.runEngineCycle,
     getLastSyncedSeq: () => telemetry.lastSyncedSeq,
     onBackgroundError: params.onSyncFailure,
-    onWsConnectionChange: (connected) => {
-      telemetry.wsConnected = connected;
-      if (connected && telemetry.syncState === "offline" && !params.isUnloaded()) {
-        void created?.scheduler.flushNow().catch(() => undefined);
-      }
-    },
-    onRevoked: (reason) => {
-      telemetry.syncState = "revoked";
-      params.baseOpts.onSyncError(reason);
-      params.onTeardown();
-    },
-    onUpgradeRequired: (minVersion, reason) => {
-      telemetry.enterUpgradeRequired(minVersion);
-      params.baseOpts.onSyncError(reason);
-      params.onTeardown();
-      if (!params.isUnloaded()) {
-        void params.baseOpts.runHandshakeProbe().catch(() => undefined);
-      }
-    },
+    ...buildManagedWsAndErrorCallbacks(params, () => created),
   });
   if (telemetry.pendingBulkApproval) created.engine.approvePendingBulkDelete();
   return created;
