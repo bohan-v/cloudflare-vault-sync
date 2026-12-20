@@ -7,7 +7,7 @@
     "declaration": true,
     "declarationMap": true,
     "sourceMap": true,
-    "lib": ["ES2023"],
+    "lib": ["ES2023", "DOM"],
     "types": []
   },
   "references": [{ "path": "../protocol/tsconfig.build.json" }],

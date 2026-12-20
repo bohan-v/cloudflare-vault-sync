@@ -1,7 +1,56 @@
-export const PROTOCOL_VERSION = 1 as const;
-
-export type ProtocolVersion = typeof PROTOCOL_VERSION;
-
-export function isSupportedProtocolVersion(value: unknown): value is ProtocolVersion {
-  return value === PROTOCOL_VERSION;
-}
+export {
+  CAPABILITIES,
+  CAPABILITY_SET,
+  type Capability,
+  CapabilitySchema,
+  DEFAULT_HANDSHAKE_CAPABILITIES,
+  filterKnownCapabilities,
+  isCapability,
+  WireCapabilityTokenSchema,
+} from "./capabilities.js";
+export {
+  createErrorEnvelope,
+  formatValidationIssues,
+  MAX_ERROR_MESSAGE_LENGTH,
+  PROTOCOL_ERROR_CODES,
+  type ProtocolErrorCode,
+  ProtocolErrorCodeSchema,
+  type ProtocolErrorDetail,
+  ProtocolErrorDetailSchema,
+  type ProtocolErrorEnvelope,
+  ProtocolErrorEnvelopeSchema,
+  type ProtocolParseResult,
+  parseErrorEnvelope,
+  safeParseErrorEnvelope,
+} from "./errors.js";
+export {
+  type EvaluateHandshakeOptions,
+  evaluateHandshake,
+  HANDSHAKE_INCOMPATIBLE_REASONS,
+  type HandshakeCompatibleResponse,
+  HandshakeCompatibleResponseSchema,
+  type HandshakeIncompatibleReason,
+  type HandshakeIncompatibleResponse,
+  HandshakeIncompatibleResponseSchema,
+  type HandshakeRequest,
+  HandshakeRequestSchema,
+  type HandshakeResponse,
+  HandshakeResponseSchema,
+  parseHandshakeRequest,
+  parseHandshakeResponse,
+  safeParseHandshakeRequest,
+  safeParseHandshakeResponse,
+} from "./handshake.js";
+export {
+  CLIENT_FORMAT_VERSION,
+  type ClientFormatVersion,
+  isSupportedProtocolVersion,
+  MIN_CLIENT_FORMAT_VERSION,
+  negotiateProtocolVersion,
+  PROTOCOL_VERSION,
+  PositiveVersionIntSchema,
+  type ProtocolRange,
+  ProtocolRangeSchema,
+  type ProtocolVersion,
+  SUPPORTED_PROTOCOL_RANGE,
+} from "./version.js";

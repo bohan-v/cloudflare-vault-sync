@@ -1,70 +1,47 @@
-import { DurableObject } from "cloudflare:workers";
-import { PROTOCOL_VERSION, type ProtocolVersion } from "@ocs/protocol";
+import { handleCorsPreflight, withCorsHeaders } from "./cors.js";
+import { handleHandshakeRequest } from "./handshake.js";
+import { errorResponse, type HealthPayload, handleHealthRequest } from "./http-response.js";
+import { VaultCoordinator, type VaultStatusPayload } from "./vault-coordinator.js";
 
 export interface WorkerEnv {
   readonly VAULT_COORDINATOR: DurableObjectNamespace<VaultCoordinator>;
   readonly BLOBS: R2Bucket;
 }
 
-export interface HealthPayload {
-  readonly status: "ok";
-  readonly service: "worker" | "vault-coordinator";
-  readonly protocolVersion: ProtocolVersion;
-}
+export { isAllowedCorsOrigin } from "./cors.js";
+export type { HealthPayload, VaultStatusPayload };
+export { VaultCoordinator };
 
-function jsonResponse(
-  body: unknown,
-  status = 200,
-  extraHeaders?: Record<string, string>,
-): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: {
-      "content-type": "application/json; charset=utf-8",
-      ...extraHeaders,
-    },
-  });
-}
+async function routeWorkerRequest(request: Request, env: WorkerEnv): Promise<Response> {
+  const preflight = handleCorsPreflight(request);
+  if (preflight !== null) {
+    return preflight;
+  }
 
-function handleHealthRequest(request: Request, service: HealthPayload["service"]): Response | null {
+  const health = handleHealthRequest(request, "worker");
+  if (health !== null) {
+    return withCorsHeaders(request, health);
+  }
+
   const url = new URL(request.url);
-  if (url.pathname !== "/health") {
-    return null;
+  if (url.pathname === "/v1/handshake") {
+    const response = await handleHandshakeRequest(request, env);
+    return withCorsHeaders(request, response);
   }
-  if (request.method !== "GET" && request.method !== "HEAD") {
-    return jsonResponse({ error: "method_not_allowed" }, 405, { allow: "GET, HEAD" });
-  }
-  if (request.method === "HEAD") {
-    return new Response(null, {
-      status: 200,
-      headers: { "content-type": "application/json; charset=utf-8" },
-    });
-  }
-  const payload: HealthPayload = {
-    status: "ok",
-    service,
-    protocolVersion: PROTOCOL_VERSION,
-  };
-  return jsonResponse(payload, 200);
-}
 
-export class VaultCoordinator extends DurableObject<WorkerEnv> {
-  override async fetch(request: Request): Promise<Response> {
-    const health = handleHealthRequest(request, "vault-coordinator");
-    if (health !== null) {
-      return health;
-    }
-    return jsonResponse({ error: "not_found" }, 404);
-  }
+  return withCorsHeaders(request, errorResponse("not_found", "Route not found", 404));
 }
 
 const worker: ExportedHandler<WorkerEnv> = {
-  async fetch(request: Request): Promise<Response> {
-    const health = handleHealthRequest(request, "worker");
-    if (health !== null) {
-      return health;
+  async fetch(request: Request, env: WorkerEnv): Promise<Response> {
+    try {
+      return await routeWorkerRequest(request, env);
+    } catch {
+      return withCorsHeaders(
+        request,
+        errorResponse("internal_error", "Internal server error", 500),
+      );
     }
-    return jsonResponse({ error: "not_found" }, 404);
   },
 };
 

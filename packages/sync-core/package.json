@@ -11,6 +11,7 @@
     }
   },
   "dependencies": {
+    "@noble/hashes": "^2.5.1",
     "@ocs/protocol": "0.1.0"
   },
   "scripts": {
