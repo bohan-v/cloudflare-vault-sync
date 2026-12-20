@@ -11,7 +11,7 @@ import { type SyncControllerDiagnostics, SyncTelemetryTracker } from "./diagnost
 import { createDefaultPluginStateStore } from "./idb-state-store.js";
 import {
   enrollAndSaveVaultCredentials,
-  loadInitialVaultCredentials,
+  loadReboundVaultState,
   type PairDeviceOptions,
   readReadySessionTarget,
   type StoredSyncCredentials,
@@ -23,6 +23,7 @@ import {
   disposeSyncSession,
   type PluginSyncControllerOptions,
   resetStateStoreOnVaultChange,
+  resolveEffectiveClientFormatVersion,
 } from "./sync-session.js";
 
 export type { PairDeviceOptions, PluginSyncControllerOptions, SyncControllerDiagnostics };
@@ -34,6 +35,8 @@ export class PluginSyncController {
   private readonly telemetry = new SyncTelemetryTracker();
   private session: ActiveSyncSession | null = null;
   private boundVaultId: string | null = null;
+  private activeVaultSetting: string | null = null;
+  private reboundSeq = 0;
   private unloaded = false;
 
   constructor(options: PluginSyncControllerOptions) {
@@ -88,57 +91,60 @@ export class PluginSyncController {
     }
   }
 
-  async initializeOnLoad(): Promise<boolean> {
-    this.unloaded = false;
-    const cleanUrl = this.opts.getSettings().serverUrl.trim();
-    const cleanVault = this.opts.getSettings().vaultId.trim();
-    const saved = await this.stateStore.load();
-    if (saved.vaultId === undefined || (cleanVault.length > 0 && saved.vaultId === cleanVault)) {
-      this.telemetry.applySavedSnapshot(saved);
-    } else {
-      this.telemetry.resetVaultCounters();
-    }
-    const loaded = await loadInitialVaultCredentials({
+  private async rebindCurrentVault(cleanUrl: string, cleanVault: string): Promise<boolean> {
+    const seq = ++this.reboundSeq;
+    this.activeVaultSetting = cleanVault;
+    this.telemetry.enrolledDeviceId = null;
+    this.boundVaultId = null;
+    this.telemetry.resetVaultCounters();
+    const rebound = await loadReboundVaultState({
+      stateStore: this.stateStore,
       getSecretStore: this.opts.getSecretStore,
       serverUrl: cleanUrl,
       vaultId: cleanVault,
     });
-    if (!loaded) return false;
-    this.telemetry.enrolledDeviceId = loaded.enrolledDeviceId;
-    if (!loaded.creds) return false;
-    this.boundVaultId = cleanVault;
-    void this.startInitialProbeAndSync();
-    return true;
+    if (this.unloaded || seq !== this.reboundSeq || this.activeVaultSetting !== cleanVault) {
+      return false;
+    }
+    if (rebound.savedSnapshot) this.telemetry.applySavedSnapshot(rebound.savedSnapshot);
+    this.telemetry.enrolledDeviceId = rebound.enrolledDeviceId;
+    this.boundVaultId = rebound.boundVaultId;
+    return rebound.boundVaultId !== null;
   }
 
-  private async startInitialProbeAndSync(): Promise<void> {
-    await this.opts.runHandshakeProbe();
-    if (this.isHalted()) return;
-    await this.syncNow();
+  async initializeOnLoad(): Promise<boolean> {
+    this.unloaded = false;
+    const { serverUrl, vaultId } = this.opts.getSettings();
+    const bound = await this.rebindCurrentVault(serverUrl.trim(), vaultId.trim());
+    if (bound) {
+      void this.opts
+        .runHandshakeProbe()
+        .then((ready) => (!ready || this.isHalted() ? undefined : this.syncNow()))
+        .catch(() => undefined);
+    }
+    return bound;
   }
 
   async pairDevice(options: PairDeviceOptions): Promise<void> {
     const { serverUrl: rawUrl, vaultId: rawVault, deviceLabel } = this.opts.getSettings();
     const [serverUrl, vaultId] = [rawUrl.trim(), rawVault.trim()];
-    if (!serverUrl || !vaultId) {
-      throw new Error("Configure both serverUrl and vaultId before pairing a device");
-    }
+    if (!serverUrl || !vaultId) throw new Error("Configure serverUrl and vaultId before pairing");
     try {
       const enrolled = await enrollAndSaveVaultCredentials({
         ...options,
+        ...(this.opts.transport ? { transport: this.opts.transport } : {}),
         store: this.opts.getSecretStore(),
         serverUrl,
         vaultId,
         deviceLabel,
-        ...(this.opts.transport ? { transport: this.opts.transport } : {}),
       });
       this.teardownActiveSession();
       if (await resetStateStoreOnVaultChange(this.stateStore, vaultId, this.boundVaultId)) {
         this.telemetry.resetVaultCounters();
       }
-      this.boundVaultId = vaultId;
-      this.telemetry.enrolledDeviceId = enrolled.deviceId;
-      this.telemetry.syncState = "idle";
+      this.reboundSeq += 1;
+      [this.boundVaultId, this.activeVaultSetting] = [vaultId, vaultId];
+      [this.telemetry.enrolledDeviceId, this.telemetry.syncState] = [enrolled.deviceId, "idle"];
       this.telemetry.requiredClientFormatVersion = null;
       this.opts.onSyncError(null);
       await this.opts.runHandshakeProbe();
@@ -177,20 +183,32 @@ export class PluginSyncController {
     return this.runGuarded((active) => active.scheduler.flushNow());
   }
 
-  handleSettingsUpdated(): void {
+  async handleSettingsUpdated(): Promise<void> {
     const { serverUrl, vaultId, selectiveCheckout } = this.opts.getSettings();
     const [cleanUrl, cleanVault] = [serverUrl.trim(), vaultId.trim()];
-    if (this.session && !this.session.key.startsWith(`${cleanUrl}|${cleanVault}|`)) {
+    const fmt = resolveEffectiveClientFormatVersion(this.opts) ?? 1;
+    if (
+      this.session &&
+      (!this.session.key.startsWith(`${cleanUrl}|${cleanVault}|`) ||
+        !this.session.key.endsWith(`|v${fmt}`))
+    ) {
       this.teardownActiveSession();
-    } else if (this.session && selectiveCheckout !== undefined) {
-      this.session.engine.configureSelectiveCheckout(selectiveCheckout);
+    } else if (this.session) {
+      this.session.engine.configureSelectiveCheckout(
+        selectiveCheckout ?? { includedPrefixes: [], excludedPrefixes: [] },
+      );
     }
-    if (this.boundVaultId !== null && this.boundVaultId !== cleanVault) {
+    const reqFmt = this.telemetry.requiredClientFormatVersion;
+    if (this.telemetry.syncState === "upgrade_required" && reqFmt !== null && fmt >= reqFmt) {
+      this.telemetry.clearUpgradeRequiredIfCompatible();
+      this.opts.onSyncError(null);
+    }
+    if (this.activeVaultSetting !== cleanVault) {
+      this.teardownActiveSession();
       this.closeOwnedStore();
-      this.telemetry.enrolledDeviceId = null;
-      this.telemetry.resetVaultCounters();
       this.telemetry.syncState = "idle";
       this.opts.onSyncError(null);
+      await this.rebindCurrentVault(cleanUrl, cleanVault);
     }
   }
 
@@ -203,21 +221,23 @@ export class PluginSyncController {
   private async ensureSessionReady(): Promise<ActiveSyncSession | null> {
     const settings = this.opts.getSettings();
     const target = await readReadySessionTarget({
+      ...settings,
       getSecretStore: this.opts.getSecretStore,
-      serverUrl: settings.serverUrl,
-      vaultId: settings.vaultId,
     });
     if (!target) return null;
     if (target.creds.deviceId !== null) this.telemetry.enrolledDeviceId = target.creds.deviceId;
     this.boundVaultId = target.cleanVault;
+    this.activeVaultSetting = target.cleanVault;
+    const fmt = resolveEffectiveClientFormatVersion(this.opts);
     const desiredKey = buildSyncSessionKey(
       target.cleanUrl,
       target.cleanVault,
       target.creds.deviceToken,
-      this.opts.clientFormatVersion,
+      fmt,
     );
-    if (this.session?.key === desiredKey) return this.session;
-    return this.activateSession(target.cleanUrl, target.cleanVault, target.creds);
+    return this.session?.key === desiredKey
+      ? this.session
+      : this.activateSession(target.cleanUrl, target.cleanVault, target.creds);
   }
 
   private activateSession(
@@ -263,6 +283,9 @@ export class PluginSyncController {
     const { message, isRevoked, isUpgradeRequired } = this.telemetry.applyError(err);
     this.opts.onSyncError(message);
     if (isRevoked || isUpgradeRequired) this.teardownActiveSession();
+    if (isUpgradeRequired && !this.unloaded) {
+      void this.opts.runHandshakeProbe().catch(() => undefined);
+    }
   }
 
   private teardownActiveSession(): void {

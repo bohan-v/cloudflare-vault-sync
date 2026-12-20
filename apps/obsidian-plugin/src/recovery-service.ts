@@ -17,7 +17,7 @@ import type { App } from "obsidian";
 import type { PluginDiagnosticsSnapshot } from "./diagnostics.js";
 import { readStoredSyncCredentials, readStoredVaultMasterKey } from "./secret-keys.js";
 import type { ObsidianCloudSyncSettings } from "./settings.js";
-import { resolvePluginVaultStorage } from "./sync-session.js";
+import { resolveEffectiveClientFormatVersion, resolvePluginVaultStorage } from "./sync-session.js";
 
 export interface PluginRestoreRevisionOptions {
   readonly fileId: string;
@@ -96,12 +96,11 @@ export class PluginRecoveryService {
     if (!fileId) {
       return [];
     }
+    const clientFormatVersion = resolveEffectiveClientFormatVersion(this.opts);
     return listFileRevisions({
       ...creds,
       fileId,
-      ...(this.opts.clientFormatVersion !== undefined
-        ? { clientFormatVersion: this.opts.clientFormatVersion }
-        : {}),
+      ...(clientFormatVersion !== undefined ? { clientFormatVersion } : {}),
       ...(this.opts.transport ? { transport: this.opts.transport } : {}),
     });
   }
@@ -110,12 +109,11 @@ export class PluginRecoveryService {
     readonly retentionDays?: number;
   }): Promise<readonly DecryptedRevisionEntry[]> {
     const creds = await this.requireHistoryCredentials();
+    const clientFormatVersion = resolveEffectiveClientFormatVersion(this.opts);
     return listDeletedFiles({
       ...creds,
       ...(options?.retentionDays !== undefined ? { retentionDays: options.retentionDays } : {}),
-      ...(this.opts.clientFormatVersion !== undefined
-        ? { clientFormatVersion: this.opts.clientFormatVersion }
-        : {}),
+      ...(clientFormatVersion !== undefined ? { clientFormatVersion } : {}),
       ...(this.opts.transport ? { transport: this.opts.transport } : {}),
     });
   }
@@ -128,6 +126,7 @@ export class PluginRecoveryService {
       this.opts.app,
       this.opts.vaultStorage,
     );
+    const clientFormatVersion = resolveEffectiveClientFormatVersion(this.opts);
     const restored = await restoreRevision({
       ...creds,
       vaultStorage,
@@ -136,9 +135,7 @@ export class PluginRecoveryService {
       fileId: options.fileId,
       fileRev: options.fileRev,
       ...(options.targetPath !== undefined ? { targetPath: options.targetPath } : {}),
-      ...(this.opts.clientFormatVersion !== undefined
-        ? { clientFormatVersion: this.opts.clientFormatVersion }
-        : {}),
+      ...(clientFormatVersion !== undefined ? { clientFormatVersion } : {}),
       ...(this.opts.clock ? { clock: this.opts.clock } : {}),
       ...(this.opts.transport ? { transport: this.opts.transport } : {}),
     });

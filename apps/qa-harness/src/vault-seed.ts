@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { access, chmod, copyFile, mkdir, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { SelectiveCheckoutPolicy } from "@ocs/sync-core";
 import {
   assertSafeQaPath,
   canonicalizeTargetPath,
@@ -15,8 +16,10 @@ export interface SeededPluginConfig {
   readonly serverUrl: string;
   readonly vaultId: string;
   readonly deviceLabel: string;
+  readonly selectiveCheckout?: SelectiveCheckoutPolicy;
   readonly qaMode: true;
   readonly qaSecrets: Record<string, string>;
+  readonly qaClientFormatVersion?: number;
 }
 
 export interface SeedObsidianPeerOptions extends SafetyFenceContext {
@@ -26,7 +29,9 @@ export interface SeedObsidianPeerOptions extends SafetyFenceContext {
   readonly vaultId: string;
   readonly deviceLabel: string;
   readonly serverUrl: string;
+  readonly selectiveCheckout?: SelectiveCheckoutPolicy;
   readonly qaSecrets?: Record<string, string>;
+  readonly qaClientFormatVersion?: number;
   readonly obsidianVaultPath?: string;
   readonly vaultEntryId?: string;
   readonly repoRoot?: string;
@@ -140,6 +145,22 @@ async function resolveConfiguredVaultPath(
   return assertSafeQaPath(options.obsidianVaultPath, options);
 }
 
+function buildSeededPluginConfig(options: SeedObsidianPeerOptions): SeededPluginConfig {
+  return {
+    serverUrl: options.serverUrl,
+    vaultId: options.vaultId,
+    deviceLabel: options.deviceLabel,
+    ...(options.selectiveCheckout !== undefined
+      ? { selectiveCheckout: options.selectiveCheckout }
+      : {}),
+    qaMode: true,
+    qaSecrets: { ...(options.qaSecrets ?? {}) },
+    ...(options.qaClientFormatVersion !== undefined
+      ? { qaClientFormatVersion: options.qaClientFormatVersion }
+      : {}),
+  };
+}
+
 export async function seedObsidianPeerEnvironment(
   options: SeedObsidianPeerOptions,
 ): Promise<SeededObsidianPeerPaths> {
@@ -173,13 +194,7 @@ export async function seedObsidianPeerEnvironment(
   await copyFile(manifestPath, path.join(pluginDir, "manifest.json"));
   await copyFile(mainJsPath, path.join(pluginDir, "main.js"));
 
-  const pluginData: SeededPluginConfig = {
-    serverUrl: options.serverUrl,
-    vaultId: options.vaultId,
-    deviceLabel: options.deviceLabel,
-    qaMode: true,
-    qaSecrets: { ...(options.qaSecrets ?? {}) },
-  };
+  const pluginData = buildSeededPluginConfig(options);
   const pluginDataPath = path.join(pluginDir, "data.json");
   await writeFile(pluginDataPath, `${JSON.stringify(pluginData, null, 2)}\n`, "utf8");
 

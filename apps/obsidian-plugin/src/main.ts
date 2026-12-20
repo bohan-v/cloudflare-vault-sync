@@ -30,6 +30,7 @@ import {
   DEFAULT_SETTINGS,
   normalizeSettings,
   type ObsidianCloudSyncSettings,
+  type ObsidianCloudSyncSettingsPatch,
   ObsidianCloudSyncSettingTab,
   serializeSettingsForSave,
 } from "./settings.js";
@@ -50,6 +51,7 @@ export type {
   ConnectionState,
   DecryptedRevisionEntry,
   ObsidianCloudSyncSettings,
+  ObsidianCloudSyncSettingsPatch,
   PairDeviceOptions,
   PluginBackupPassphraseOptions,
   PluginDiagnosticsSnapshot,
@@ -63,15 +65,9 @@ export type {
 };
 
 export type ObsidianCloudSyncPluginOptions = Partial<
-  Pick<
+  Omit<
     PluginSyncControllerOptions,
-    | "clientFormatVersion"
-    | "transport"
-    | "webSocketFactory"
-    | "vaultStorage"
-    | "syncStateStore"
-    | "timers"
-    | "clock"
+    "app" | "getSettings" | "getSecretStore" | "onSyncError" | "runHandshakeProbe"
   >
 >;
 
@@ -85,15 +81,23 @@ export default class ObsidianCloudSyncPlugin extends Plugin {
   private secretBackend: SecretBackendKind = "obsidian-keychain";
   private statusBar: SyncStatusBar = new SyncStatusBar(null);
   private syncError: string | null = null;
+  private settingsChain: Promise<void> = Promise.resolve();
   private unloaded = false;
 
   constructor(app: App, manifest: PluginManifest, options: ObsidianCloudSyncPluginOptions = {}) {
     super(app, manifest);
     this.probeCoordinator = new ConnectionProbeCoordinator({
       clientPluginVersion: manifest.version,
+      getClientFormatVersion: () =>
+        options.clientFormatVersion ??
+        (this.currentSettings.qaMode === true
+          ? this.currentSettings.qaClientFormatVersion
+          : undefined),
       ...options,
       onStateUpdated: (state, probeErr, handshake) => {
-        this.syncController.handleHandshakeEvaluated(handshake, probeErr);
+        if (state === "ready" || state === "incompatible") {
+          this.syncController.handleHandshakeEvaluated(handshake, probeErr);
+        }
         this.statusBar.update(state, this.syncError ?? probeErr);
       },
     });
@@ -107,7 +111,9 @@ export default class ObsidianCloudSyncPlugin extends Plugin {
         this.statusBar.update(connectionState, this.syncError ?? probeError);
       },
       runHandshakeProbe: async () => {
-        await this.probeConnection();
+        const cur = this.probeCoordinator.getState().connectionState;
+        if (cur === "probing" || cur === "incompatible") return false;
+        return (await this.probeConnection()).connectionState !== "probing";
       },
       ...options,
     });
@@ -183,14 +189,15 @@ export default class ObsidianCloudSyncPlugin extends Plugin {
     return this.secretStore;
   }
 
-  async updateSettings(
-    patch: Partial<
-      Pick<ObsidianCloudSyncSettings, "serverUrl" | "vaultId" | "deviceLabel" | "selectiveCheckout">
-    >,
-  ): Promise<void> {
+  updateSettings(patch: ObsidianCloudSyncSettingsPatch): Promise<void> {
     this.currentSettings = applySettingsPatch(this.currentSettings, patch);
-    await this.persistCurrentSettings();
-    this.syncController.handleSettingsUpdated();
+    const run = async () => {
+      await this.persistCurrentSettings();
+      await this.syncController.handleSettingsUpdated();
+    };
+    const next = this.settingsChain.then(run, run);
+    this.settingsChain = next.catch(() => undefined);
+    return next;
   }
 
   async updateSelectiveCheckout(
@@ -205,12 +212,14 @@ export default class ObsidianCloudSyncPlugin extends Plugin {
   }
 
   getDiagnostics(): PluginDiagnosticsSnapshot {
+    const checkout = this.currentSettings.selectiveCheckout;
     return buildPluginDiagnosticsSnapshot({
       pluginId: this.manifest.id || PLUGIN_ID,
       pluginVersion: this.manifest.version,
       serverUrl: this.currentSettings.serverUrl,
       vaultId: this.currentSettings.vaultId,
       secretBackend: this.secretBackend,
+      ...(checkout !== undefined ? { selectiveCheckout: checkout } : {}),
       syncError: this.syncError,
       probe: this.probeCoordinator.getState(),
       controller: this.syncController.getSnapshot(),
@@ -271,13 +280,13 @@ export default class ObsidianCloudSyncPlugin extends Plugin {
   }
 
   private configureSecretStore(): void {
+    const appWithSecrets = this.app as { secretStorage?: ObsidianSecretStorageLike } | undefined;
     const configured = createPluginSecretStore({
       qaMode: this.currentSettings.qaMode === true,
-      getObsidianSecretStorage: () =>
-        (this.app as { secretStorage?: ObsidianSecretStorageLike } | undefined)?.secretStorage,
+      getObsidianSecretStorage: () => appWithSecrets?.secretStorage,
       readSettings: () => this.currentSettings,
-      writeQaSecrets: async (nextSecrets) => {
-        this.currentSettings = { ...this.currentSettings, qaSecrets: nextSecrets };
+      writeQaSecrets: async (qaSecrets) => {
+        this.currentSettings = { ...this.currentSettings, qaSecrets };
         await this.persistCurrentSettings();
       },
     });

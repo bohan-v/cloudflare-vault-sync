@@ -4,6 +4,9 @@ import {
   type BulkDeleteThreshold,
   classifySyncError,
   DEFAULT_BULK_DELETE_THRESHOLD,
+  hasSelectiveCheckoutRestrictions,
+  normalizeSelectiveCheckoutPolicy,
+  type SelectiveCheckoutPolicy,
   type SyncCycleResult,
   type SyncStateSnapshot,
 } from "@ocs/sync-core";
@@ -42,6 +45,7 @@ export interface PluginDiagnosticsSnapshot extends SyncControllerDiagnostics {
   readonly serverUrl: string;
   readonly vaultId: string;
   readonly secretBackend: SecretBackendKind;
+  readonly selectiveCheckout?: SelectiveCheckoutPolicy;
   readonly lastHandshake: HandshakeResponse | null;
   readonly lastError: string | null;
 }
@@ -174,11 +178,25 @@ function freezeHandshake(handshake: HandshakeResponse): HandshakeResponse {
   });
 }
 
+function freezeSelectiveCheckout(
+  policy: SelectiveCheckoutPolicy | undefined,
+): SelectiveCheckoutPolicy | undefined {
+  if (!policy || !hasSelectiveCheckoutRestrictions(policy)) return undefined;
+  const normalized = normalizeSelectiveCheckoutPolicy(policy);
+  return Object.freeze({
+    includedPrefixes: Object.freeze([...normalized.includedPrefixes]),
+    excludedPrefixes: Object.freeze([...normalized.excludedPrefixes]),
+  });
+}
+
 export function cloneDiagnosticsSnapshot(
   snapshot: PluginDiagnosticsSnapshot,
 ): PluginDiagnosticsSnapshot {
+  const frozenCheckout = freezeSelectiveCheckout(snapshot.selectiveCheckout);
+  const { selectiveCheckout: _dropCheckout, ...rest } = snapshot;
   return Object.freeze({
-    ...snapshot,
+    ...rest,
+    ...(frozenCheckout !== undefined ? { selectiveCheckout: frozenCheckout } : {}),
     lastHandshake: snapshot.lastHandshake === null ? null : freezeHandshake(snapshot.lastHandshake),
   });
 }
@@ -189,6 +207,7 @@ export function buildPluginDiagnosticsSnapshot(params: {
   readonly serverUrl: string;
   readonly vaultId: string;
   readonly secretBackend: SecretBackendKind;
+  readonly selectiveCheckout?: SelectiveCheckoutPolicy;
   readonly syncError: string | null;
   readonly probe: {
     readonly connectionState: ConnectionState;
@@ -205,6 +224,9 @@ export function buildPluginDiagnosticsSnapshot(params: {
     serverUrl: params.serverUrl.trim(),
     vaultId: params.vaultId.trim(),
     secretBackend: params.secretBackend,
+    ...(params.selectiveCheckout !== undefined
+      ? { selectiveCheckout: params.selectiveCheckout }
+      : {}),
     lastHandshake: params.probe.lastHandshake,
     lastError: params.syncError ?? params.probe.probeError,
     ...params.controller,

@@ -5,6 +5,8 @@ import {
   type HttpTransport,
   pairDevice,
   type SecretStore,
+  type SyncStateSnapshot,
+  type SyncStateStore,
   type VaultMasterKey,
 } from "@ocs/sync-core";
 import { Platform } from "obsidian";
@@ -158,6 +160,33 @@ export async function readReadySessionTarget(params: {
     () => null,
   );
   return creds ? { cleanUrl, cleanVault, creds } : null;
+}
+
+export async function loadReboundVaultState(params: {
+  readonly stateStore: SyncStateStore;
+  readonly getSecretStore: () => SecretStore;
+  readonly serverUrl: string;
+  readonly vaultId: string;
+}): Promise<{
+  readonly enrolledDeviceId: string | null;
+  readonly boundVaultId: string | null;
+  readonly savedSnapshot: SyncStateSnapshot | null;
+}> {
+  const [saved, loaded] = await Promise.all([
+    params.stateStore.load(),
+    loadInitialVaultCredentials({
+      getSecretStore: params.getSecretStore,
+      serverUrl: params.serverUrl,
+      vaultId: params.vaultId,
+    }),
+  ]);
+  const matchesVault =
+    saved.vaultId === undefined || (params.vaultId.length > 0 && saved.vaultId === params.vaultId);
+  return {
+    enrolledDeviceId: loaded?.enrolledDeviceId ?? null,
+    boundVaultId: loaded?.creds ? params.vaultId : null,
+    savedSnapshot: matchesVault ? saved : null,
+  };
 }
 
 export function detectObsidianPlatform(): DevicePlatform {

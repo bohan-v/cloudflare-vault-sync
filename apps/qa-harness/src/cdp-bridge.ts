@@ -9,6 +9,7 @@ import {
   SYNC_PLUGIN_ID,
 } from "./cdp-sync-actions.js";
 import { createCdpVaultOps, type ObsidianCdpVaultOps } from "./cdp-vault-ops.js";
+import { createCdpWave4Actions, type ObsidianCdpWave4Actions } from "./cdp-wave4-actions.js";
 import type { ObsidianPeerHandle } from "./peer-types.js";
 import { sleepMs } from "./process-exec.js";
 
@@ -38,6 +39,7 @@ export interface ConnectCdpBridgeOptions {
 
 export interface ObsidianCdpBridge
   extends ObsidianCdpSyncActions,
+    ObsidianCdpWave4Actions,
     ObsidianCdpRecoveryActions,
     ObsidianCdpVaultOps {
   captureScreenshot(filePath: string): Promise<void>;
@@ -53,6 +55,10 @@ export type BoundPeerBridgeMethods = Pick<
   | "syncNow"
   | "updateSettings"
   | "updateSelectiveCheckout"
+  | "disableSyncPlugin"
+  | "enableSyncPlugin"
+  | "reloadPlugin"
+  | "readIndexedDbState"
   | "waitForDiagnostics"
   | "configureBulkDeleteThreshold"
   | "approvePendingBulkDelete"
@@ -78,6 +84,10 @@ export function bindPeerBridgeMethods(bridge: ObsidianCdpBridge): BoundPeerBridg
     syncNow: () => bridge.syncNow(),
     updateSettings: (patch) => bridge.updateSettings(patch),
     updateSelectiveCheckout: (policy, opts) => bridge.updateSelectiveCheckout(policy, opts),
+    disableSyncPlugin: () => bridge.disableSyncPlugin(),
+    enableSyncPlugin: () => bridge.enableSyncPlugin(),
+    reloadPlugin: () => bridge.reloadPlugin(),
+    readIndexedDbState: (vaultId) => bridge.readIndexedDbState(vaultId),
     waitForDiagnostics: (predicate, opts) => bridge.waitForDiagnostics(predicate, opts),
     configureBulkDeleteThreshold: (threshold) => bridge.configureBulkDeleteThreshold(threshold),
     approvePendingBulkDelete: () => bridge.approvePendingBulkDelete(),
@@ -196,10 +206,12 @@ function createBridgeHandle(
 ): ObsidianCdpBridge {
   const getConsoleLogs = (): readonly string[] => [...consoleLogs];
   const syncActions = createCdpSyncActions({ page, peerLabel, getConsoleLogs });
+  const wave4Actions = createCdpWave4Actions(page);
   const recoveryActions = createCdpRecoveryActions(page);
   const vaultOps = createCdpVaultOps(page, peerLabel);
   return {
     ...syncActions,
+    ...wave4Actions,
     ...recoveryActions,
     ...vaultOps,
     async captureScreenshot(filePath: string): Promise<void> {

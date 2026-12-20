@@ -129,6 +129,7 @@ function resolveScopedQaSecretKey(vaultId: string, requestedKey: string): string
 export async function readQaPeerSecret(
   peer: ObsidianPeerHandle,
   secretKey: string,
+  vaultIdOverride?: string,
 ): Promise<string | null> {
   let rawJsonText: string;
   try {
@@ -154,12 +155,17 @@ export async function readQaPeerSecret(
     if (typeof rec.qaSecrets !== "object" || rec.qaSecrets === null) return null;
     const secrets = rec.qaSecrets as Record<string, unknown>;
     const direct = secrets[secretKey];
-    if (typeof direct === "string" && direct.length > 0) return direct;
-    if (typeof rec.vaultId === "string") {
-      const scopedKey = resolveScopedQaSecretKey(rec.vaultId, secretKey);
+    if (vaultIdOverride === undefined && typeof direct === "string" && direct.length > 0) {
+      return direct;
+    }
+    const targetVaultId =
+      vaultIdOverride?.trim() || (typeof rec.vaultId === "string" ? rec.vaultId : "");
+    if (targetVaultId.length > 0) {
+      const scopedKey = resolveScopedQaSecretKey(targetVaultId, secretKey);
       const scopedVal = scopedKey !== null ? secrets[scopedKey] : undefined;
       if (typeof scopedVal === "string" && scopedVal.length > 0) return scopedVal;
     }
+    if (typeof direct === "string" && direct.length > 0) return direct;
     return null;
   } catch {
     return null;

@@ -64,15 +64,20 @@ export async function authenticateCompatibleDevice(
   return { ok: true, deviceId: auth.deviceId, clientFormatVersion: fmt.clientFormatVersion };
 }
 
+export function formatUpgradeCloseReason(minClientFormatVersion: number): string {
+  return `client_upgrade_required:${minClientFormatVersion}`;
+}
+
 export function closeIncompatibleWebSockets(
   ctx: DurableObjectState,
   minClientFormatVersion: number,
 ): void {
+  const reason = formatUpgradeCloseReason(minClientFormatVersion);
   for (const ws of ctx.getWebSockets()) {
     const wsFormat = extractFormatVersionFromWsTags(ctx.getTags(ws));
     if (wsFormat < minClientFormatVersion) {
       try {
-        ws.close(WS_CLOSE_UPGRADE_REQUIRED, "client_upgrade_required");
+        ws.close(WS_CLOSE_UPGRADE_REQUIRED, reason);
       } catch {
         // Ignore close error on disconnecting socket.
       }

@@ -14,7 +14,7 @@ import {
   type DeviceAuthOutcome,
   isDeviceActiveById,
 } from "./device-auth.js";
-import { enforceClientFormatVersion } from "./format-routes.js";
+import { enforceClientFormatVersion, formatUpgradeCloseReason } from "./format-routes.js";
 import { errorResponse, jsonResponse } from "./http-response.js";
 import { randomBase64UrlToken, sha256HexString } from "./request-body.js";
 import {
@@ -156,7 +156,7 @@ export function broadcastVaultChanged(
     }
     if (extractFormatVersionFromWsTags(tags) < minFormat) {
       try {
-        ws.close(WS_CLOSE_UPGRADE_REQUIRED, "client_upgrade_required");
+        ws.close(WS_CLOSE_UPGRADE_REQUIRED, formatUpgradeCloseReason(minFormat));
       } catch {
         // Ignore close error on broken socket.
       }
@@ -206,8 +206,9 @@ export function handleHibernatedWsMessage(
     ws.close(WS_CLOSE_DEVICE_REVOKED, "device_revoked");
     return;
   }
-  if (extractFormatVersionFromWsTags(tags) < readMinClientFormatVersion(sql)) {
-    ws.close(WS_CLOSE_UPGRADE_REQUIRED, "client_upgrade_required");
+  const minFormat = readMinClientFormatVersion(sql);
+  if (extractFormatVersionFromWsTags(tags) < minFormat) {
+    ws.close(WS_CLOSE_UPGRADE_REQUIRED, formatUpgradeCloseReason(minFormat));
     return;
   }
 

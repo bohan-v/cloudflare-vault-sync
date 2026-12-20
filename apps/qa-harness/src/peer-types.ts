@@ -31,6 +31,7 @@ export interface PeerDiagnosticsSnapshot {
   readonly serverUrl: string;
   readonly vaultId: string;
   readonly secretBackend: PeerSecretBackendKind;
+  readonly selectiveCheckout?: SelectiveCheckoutPolicy;
   readonly lastHandshake: HandshakeResponse | null;
   readonly lastError: string | null;
   readonly enrolledDeviceId: string | null;
@@ -54,6 +55,7 @@ export interface UpdatePeerSettingsPatch {
   readonly vaultId?: string;
   readonly deviceLabel?: string;
   readonly selectiveCheckout?: SelectiveCheckoutPolicy;
+  readonly qaClientFormatVersion?: number;
 }
 
 export interface WaitForDiagnosticsOptions {
@@ -91,6 +93,10 @@ export interface ObsidianPeerHandle {
     policy: SelectiveCheckoutPolicy,
     options?: UpdateSelectiveCheckoutOptions,
   ): Promise<PeerDiagnosticsSnapshot>;
+  disableSyncPlugin(): Promise<void>;
+  enableSyncPlugin(): Promise<PeerDiagnosticsSnapshot>;
+  reloadPlugin(): Promise<PeerDiagnosticsSnapshot>;
+  readIndexedDbState(vaultId?: string): Promise<Record<string, unknown> | null>;
   waitForDiagnostics(
     predicate: (diag: PeerDiagnosticsSnapshot) => boolean,
     options?: WaitForDiagnosticsOptions,

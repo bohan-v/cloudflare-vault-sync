@@ -14,6 +14,7 @@ function formatIncompatibleReason(res: HandshakeResponse): string {
 export interface ConnectionProbeOptions {
   readonly clientPluginVersion: string;
   readonly clientFormatVersion?: number;
+  readonly getClientFormatVersion?: () => number | undefined;
   readonly transport?: HttpTransport;
   readonly onStateUpdated: (
     state: ConnectionState,
@@ -74,11 +75,13 @@ export class ConnectionProbeCoordinator {
     this.activeController = controller;
     this.applyOutcome("probing", this.lastHandshake, null);
 
+    const effectiveFormatVersion =
+      this.opts.getClientFormatVersion?.() ?? this.opts.clientFormatVersion;
     const result = await negotiateHandshake({
       serverUrl,
       clientPluginVersion: this.opts.clientPluginVersion,
-      ...(this.opts.clientFormatVersion !== undefined
-        ? { clientFormatVersion: this.opts.clientFormatVersion }
+      ...(effectiveFormatVersion !== undefined
+        ? { clientFormatVersion: effectiveFormatVersion }
         : {}),
       ...(vaultId.length > 0 ? { vaultId } : {}),
       ...(this.opts.transport ? { transport: this.opts.transport } : {}),

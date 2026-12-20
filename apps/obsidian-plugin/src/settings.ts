@@ -9,7 +9,15 @@ export interface ObsidianCloudSyncSettings {
   selectiveCheckout?: SelectiveCheckoutPolicy;
   qaMode?: boolean;
   qaSecrets?: Record<string, string>;
+  qaClientFormatVersion?: number;
 }
+
+export type ObsidianCloudSyncSettingsPatch = Partial<
+  Pick<
+    ObsidianCloudSyncSettings,
+    "serverUrl" | "vaultId" | "deviceLabel" | "selectiveCheckout" | "qaClientFormatVersion"
+  >
+>;
 
 export const DEFAULT_SETTINGS: Readonly<ObsidianCloudSyncSettings> = Object.freeze({
   serverUrl: "",
@@ -71,6 +79,10 @@ function cloneSelectiveCheckout(
   };
 }
 
+function sanitizeQaClientFormatVersion(raw: unknown): number | undefined {
+  return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 1 ? raw : undefined;
+}
+
 export function normalizeSettings(raw: unknown): ObsidianCloudSyncSettings {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     return { ...DEFAULT_SETTINGS };
@@ -82,9 +94,11 @@ export function normalizeSettings(raw: unknown): ObsidianCloudSyncSettings {
     selectiveCheckout?: unknown;
     qaMode?: unknown;
     qaSecrets?: unknown;
+    qaClientFormatVersion?: unknown;
   };
   const qaMode = rec.qaMode === true;
   const qaSecrets = qaMode ? sanitizeQaSecrets(rec.qaSecrets) : undefined;
+  const qaFormat = qaMode ? sanitizeQaClientFormatVersion(rec.qaClientFormatVersion) : undefined;
   const selectiveCheckout = sanitizeSelectiveCheckout(rec.selectiveCheckout);
 
   return {
@@ -94,6 +108,7 @@ export function normalizeSettings(raw: unknown): ObsidianCloudSyncSettings {
     ...(selectiveCheckout !== undefined ? { selectiveCheckout } : {}),
     ...(qaMode ? { qaMode: true } : {}),
     ...(qaSecrets !== undefined ? { qaSecrets } : {}),
+    ...(qaFormat !== undefined ? { qaClientFormatVersion: qaFormat } : {}),
   };
 }
 
@@ -112,6 +127,10 @@ export function serializeSettingsForSave(
     if (settings.qaSecrets !== undefined) {
       base.qaSecrets = { ...settings.qaSecrets };
     }
+    const qaFormat = sanitizeQaClientFormatVersion(settings.qaClientFormatVersion);
+    if (qaFormat !== undefined) {
+      base.qaClientFormatVersion = qaFormat;
+    }
   }
   return base;
 }
@@ -124,30 +143,32 @@ export function clonePublicSettings(
 
 export function applySettingsPatch(
   current: ObsidianCloudSyncSettings,
-  patch: Partial<
-    Pick<ObsidianCloudSyncSettings, "serverUrl" | "vaultId" | "deviceLabel" | "selectiveCheckout">
-  >,
+  patch: ObsidianCloudSyncSettingsPatch,
 ): ObsidianCloudSyncSettings {
   const nextCheckout =
     patch.selectiveCheckout !== undefined
-      ? normalizeSelectiveCheckoutPolicy(patch.selectiveCheckout)
+      ? cloneSelectiveCheckout(patch.selectiveCheckout)
       : current.selectiveCheckout;
+  const nextQaFormat =
+    current.qaMode === true && patch.qaClientFormatVersion !== undefined
+      ? sanitizeQaClientFormatVersion(patch.qaClientFormatVersion)
+      : current.qaClientFormatVersion;
+  const { selectiveCheckout: _dropCheckout, qaClientFormatVersion: _dropFmt, ...rest } = current;
   return {
-    ...current,
+    ...rest,
     ...(patch.serverUrl !== undefined ? { serverUrl: patch.serverUrl } : {}),
     ...(patch.vaultId !== undefined ? { vaultId: patch.vaultId } : {}),
     ...(patch.deviceLabel !== undefined ? { deviceLabel: patch.deviceLabel } : {}),
     ...(nextCheckout !== undefined ? { selectiveCheckout: nextCheckout } : {}),
+    ...(current.qaMode === true && nextQaFormat !== undefined
+      ? { qaClientFormatVersion: nextQaFormat }
+      : {}),
   };
 }
 
 export interface SettingsHost {
   getSettings(): ObsidianCloudSyncSettings;
-  updateSettings(
-    patch: Partial<
-      Pick<ObsidianCloudSyncSettings, "serverUrl" | "vaultId" | "deviceLabel" | "selectiveCheckout">
-    >,
-  ): Promise<void>;
+  updateSettings(patch: ObsidianCloudSyncSettingsPatch): Promise<void>;
   probeConnection(): Promise<PluginDiagnosticsSnapshot>;
 }
 

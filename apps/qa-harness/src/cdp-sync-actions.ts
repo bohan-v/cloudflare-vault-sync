@@ -1,5 +1,5 @@
 import { PROTOCOL_VERSION, safeParseHandshakeResponse } from "@ocs/protocol";
-import type { SelectiveCheckoutPolicy, UpdateSelectiveCheckoutOptions } from "@ocs/sync-core";
+import type { SelectiveCheckoutPolicy } from "@ocs/sync-core";
 import type { Page } from "playwright-core";
 import type {
   PairPeerDeviceOptions,
@@ -7,7 +7,6 @@ import type {
   PeerDiagnosticsSnapshot,
   PeerSecretBackendKind,
   PeerSyncState,
-  UpdatePeerSettingsPatch,
   WaitForDiagnosticsOptions,
 } from "./peer-types.js";
 import { sleepMs } from "./process-exec.js";
@@ -38,11 +37,6 @@ interface RendererSyncPluginInstance {
   probeConnection(): Promise<unknown>;
   pairDevice(options: PairPeerDeviceOptions): Promise<unknown>;
   syncNow(): Promise<unknown>;
-  updateSettings(patch: UpdatePeerSettingsPatch): Promise<void>;
-  updateSelectiveCheckout(
-    policy: SelectiveCheckoutPolicy,
-    options?: UpdateSelectiveCheckoutOptions,
-  ): Promise<unknown>;
 }
 
 interface RendererWindowWithPlugin {
@@ -58,11 +52,6 @@ export interface ObsidianCdpSyncActions {
   probeConnection(): Promise<PeerDiagnosticsSnapshot>;
   pairDevice(options: PairPeerDeviceOptions): Promise<PeerDiagnosticsSnapshot>;
   syncNow(): Promise<PeerDiagnosticsSnapshot>;
-  updateSettings(patch: UpdatePeerSettingsPatch): Promise<PeerDiagnosticsSnapshot>;
-  updateSelectiveCheckout(
-    policy: SelectiveCheckoutPolicy,
-    options?: UpdateSelectiveCheckoutOptions,
-  ): Promise<PeerDiagnosticsSnapshot>;
   waitForDiagnostics(
     predicate: (diag: PeerDiagnosticsSnapshot) => boolean,
     options?: WaitForDiagnosticsOptions,
@@ -114,6 +103,23 @@ function hasValidSyncFields(rec: Record<string, unknown>): boolean {
   );
 }
 
+function parseOptionalSelectiveCheckout(raw: unknown): SelectiveCheckoutPolicy | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new Error(`Invalid selectiveCheckout in diagnostics: ${JSON.stringify(raw)}`);
+  }
+  const rec = raw as { includedPrefixes?: unknown; excludedPrefixes?: unknown };
+  const isStringArr = (v: unknown): v is string[] =>
+    Array.isArray(v) && v.every((item) => typeof item === "string");
+  if (!isStringArr(rec.includedPrefixes) || !isStringArr(rec.excludedPrefixes)) {
+    throw new Error(`Invalid selectiveCheckout arrays in diagnostics: ${JSON.stringify(raw)}`);
+  }
+  return {
+    includedPrefixes: [...rec.includedPrefixes],
+    excludedPrefixes: [...rec.excludedPrefixes],
+  };
+}
+
 export function parseDiagnosticsPayload(raw: unknown): PeerDiagnosticsSnapshot {
   if (typeof raw !== "object" || raw === null) {
     throw new Error("Plugin diagnostics payload is not an object");
@@ -131,6 +137,7 @@ export function parseDiagnosticsPayload(raw: unknown): PeerDiagnosticsSnapshot {
     }
     parsedHandshake = hs.value;
   }
+  const selectiveCheckout = parseOptionalSelectiveCheckout(rec.selectiveCheckout);
 
   return {
     pluginId: rec.pluginId as string,
@@ -140,6 +147,7 @@ export function parseDiagnosticsPayload(raw: unknown): PeerDiagnosticsSnapshot {
     serverUrl: rec.serverUrl as string,
     vaultId: rec.vaultId as string,
     secretBackend: rec.secretBackend as PeerSecretBackendKind,
+    ...(selectiveCheckout !== undefined ? { selectiveCheckout } : {}),
     lastHandshake: parsedHandshake,
     lastError: rec.lastError as string | null,
     enrolledDeviceId: rec.enrolledDeviceId as string | null,
@@ -187,40 +195,6 @@ async function pairPluginDeviceOnPage(
   return parseDiagnosticsPayload(raw);
 }
 
-async function updatePluginSettingsOnPage(
-  page: Page,
-  patch: UpdatePeerSettingsPatch,
-): Promise<PeerDiagnosticsSnapshot> {
-  const raw = await page.evaluate(
-    async ({ id, nextPatch }) => {
-      const win = globalThis as unknown as RendererWindowWithPlugin;
-      const plugin = win.app?.plugins?.plugins[id];
-      if (!plugin) throw new Error(`Plugin "${id}" is not loaded`);
-      await plugin.updateSettings(nextPatch);
-      return plugin.getDiagnostics();
-    },
-    { id: SYNC_PLUGIN_ID, nextPatch: patch },
-  );
-  return parseDiagnosticsPayload(raw);
-}
-
-async function updateSelectiveCheckoutOnPage(
-  page: Page,
-  policy: SelectiveCheckoutPolicy,
-  options?: UpdateSelectiveCheckoutOptions,
-): Promise<PeerDiagnosticsSnapshot> {
-  const raw = await page.evaluate(
-    async ({ id, nextPolicy, nextOptions }) => {
-      const win = globalThis as unknown as RendererWindowWithPlugin;
-      const plugin = win.app?.plugins?.plugins[id];
-      if (!plugin) throw new Error(`Plugin "${id}" is not loaded`);
-      return await plugin.updateSelectiveCheckout(nextPolicy, nextOptions);
-    },
-    { id: SYNC_PLUGIN_ID, nextPolicy: policy, nextOptions: options },
-  );
-  return parseDiagnosticsPayload(raw);
-}
-
 async function pollForDiagnosticsPredicate(params: {
   readonly getDiagnostics: () => Promise<PeerDiagnosticsSnapshot>;
   readonly getConsoleLogs: () => readonly string[];
@@ -260,9 +234,6 @@ export function createCdpSyncActions(params: {
     probeConnection: () => evalPluginCall(page, "probeConnection"),
     pairDevice: (opts) => pairPluginDeviceOnPage(page, opts),
     syncNow: () => evalPluginCall(page, "syncNow"),
-    updateSettings: (patch) => updatePluginSettingsOnPage(page, patch),
-    updateSelectiveCheckout: (policy, options) =>
-      updateSelectiveCheckoutOnPage(page, policy, options),
     waitForDiagnostics: (predicate, options = {}) =>
       pollForDiagnosticsPredicate({
         getDiagnostics,

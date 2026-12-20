@@ -48,6 +48,22 @@ export {
   type ObsidianCdpVaultOps,
 } from "./cdp-vault-ops.js";
 export {
+  createCdpWave4Actions,
+  type HotSwapPeerPluginOptions,
+  hotSwapPeerPluginBundle,
+  type ObsidianCdpWave4Actions,
+} from "./cdp-wave4-actions.js";
+export {
+  type BuiltPluginCompatBundle,
+  type BuiltWorkerCompatBundle,
+  buildCompatBundleSuite,
+  buildCompatPluginBundle,
+  buildCompatWorkerBundle,
+  COMPAT_VERSION_TAGS,
+  type CompatBundleSuite,
+  type CompatVersionTag,
+} from "./compat-bundle-builder.js";
+export {
   DualObsidianQaCluster,
   type StartDualObsidianClusterOptions,
 } from "./cluster.js";
@@ -109,6 +125,12 @@ export {
   sigkillLinuxDockerPeer,
   sigkillMacosPeer,
 } from "./peer-crash-restart.js";
+export {
+  type PersistentLocalBackend,
+  type StartPersistentBackendOptions,
+  startPersistentLocalBackend,
+  type VaultSqlSchemaInspection,
+} from "./persistent-backend.js";
 export type {
   ObsidianPeerHandle,
   PairPeerDeviceOptions,

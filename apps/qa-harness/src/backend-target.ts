@@ -99,7 +99,7 @@ export function normalizeStagingServerUrl(
   return parsed.toString().replace(/\/+$/, "");
 }
 
-async function verifyWorkerHealthEndpoint(baseUrl: string): Promise<void> {
+export async function verifyWorkerHealthEndpoint(baseUrl: string): Promise<void> {
   const healthUrl = `${baseUrl.replace(/\/+$/, "")}/health`;
   const res = await fetch(healthUrl, {
     method: "GET",

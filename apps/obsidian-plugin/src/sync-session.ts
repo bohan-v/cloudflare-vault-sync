@@ -31,7 +31,7 @@ export interface PluginSyncControllerOptions {
   readonly getSettings: () => ObsidianCloudSyncSettings;
   readonly getSecretStore: () => SecretStore;
   readonly onSyncError: (message: string | null) => void;
-  readonly runHandshakeProbe: () => Promise<void>;
+  readonly runHandshakeProbe: () => Promise<boolean>;
   readonly clientFormatVersion?: number;
   readonly transport?: HttpTransport;
   readonly webSocketFactory?: WebSocketFactory;
@@ -171,6 +171,14 @@ function defaultRetryDelay(err: unknown, attempt: number): number | null {
   return classified.retryable ? computeRetryDelayMs(attempt) : null;
 }
 
+export function resolveEffectiveClientFormatVersion(
+  opts: Pick<PluginSyncControllerOptions, "clientFormatVersion" | "getSettings">,
+): number | undefined {
+  if (opts.clientFormatVersion !== undefined) return opts.clientFormatVersion;
+  const settings = opts.getSettings();
+  return settings.qaMode === true ? settings.qaClientFormatVersion : undefined;
+}
+
 export function buildSyncSessionKey(
   serverUrl: string,
   vaultId: string,
@@ -244,8 +252,10 @@ export function bindManagedSyncSession(params: BindManagedSyncSessionParams): Ac
     onStateSaved: (snap) => telemetry.applySavedSnapshot(snap),
   });
   const deviceId = telemetry.enrolledDeviceId;
+  const clientFormatVersion = resolveEffectiveClientFormatVersion(params.baseOpts);
   created = createActiveSyncSession({
     ...params.baseOpts,
+    ...(clientFormatVersion !== undefined ? { clientFormatVersion } : {}),
     serverUrl: params.serverUrl,
     vaultId: params.vaultId,
     deviceToken: params.deviceToken,
@@ -272,6 +282,9 @@ export function bindManagedSyncSession(params: BindManagedSyncSessionParams): Ac
       telemetry.enterUpgradeRequired(minVersion);
       params.baseOpts.onSyncError(reason);
       params.onTeardown();
+      if (!params.isUnloaded()) {
+        void params.baseOpts.runHandshakeProbe().catch(() => undefined);
+      }
     },
   });
   if (telemetry.pendingBulkApproval) created.engine.approvePendingBulkDelete();

@@ -116,6 +116,10 @@ function createFakeEnrollingPeer(
       return currentDiag();
     },
     updateSelectiveCheckout: async () => currentDiag(),
+    disableSyncPlugin: async () => undefined,
+    enableSyncPlugin: async () => currentDiag(),
+    reloadPlugin: async () => currentDiag(),
+    readIndexedDbState: async () => null,
     waitForDiagnostics: async (pred) => {
       const d = currentDiag();
       if (!pred(d)) throw new Error("Predicate did not match");

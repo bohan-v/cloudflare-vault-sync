@@ -42,6 +42,11 @@ const defaultWsTimers: SchedulerTimerHost = {
 const INITIAL_RECONNECT_DELAY_MS = 1_000;
 const MAX_RECONNECT_DELAY_MS = 30_000;
 
+function parseWsUpgradeRequiredMinVersion(reason: string): number | null {
+  const match = /^client_upgrade_required:([1-9]\d{0,6})$/.exec(reason.trim());
+  return match?.[1] ? Number(match[1]) : null;
+}
+
 export interface WsLiveClientOptions {
   readonly serverUrl: string;
   readonly vaultId: string;
@@ -183,7 +188,8 @@ export class WsLiveClient {
     }
     if (ev.code === WS_CLOSE_UPGRADE_REQUIRED) {
       this.closed = true;
-      this.options.onUpgradeRequired?.(null, ev.reason || "Plugin upgrade required");
+      const minVer = parseWsUpgradeRequiredMinVersion(ev.reason);
+      this.options.onUpgradeRequired?.(minVer, ev.reason || "Plugin upgrade required");
       return;
     }
     this.scheduleReconnect();
