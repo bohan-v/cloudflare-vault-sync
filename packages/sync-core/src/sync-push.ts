@@ -43,6 +43,7 @@ export interface PushSummary {
 }
 
 interface MutablePushState {
+  readonly vaultId: string;
   lastSyncedSeq: number;
   filesByPath: Record<string, TrackedFileState>;
   fileRevsById: Record<string, number>;
@@ -51,6 +52,7 @@ interface MutablePushState {
 }
 
 const toSnapshot = (s: MutablePushState): SyncStateSnapshot => ({
+  vaultId: s.vaultId,
   lastSyncedSeq: s.lastSyncedSeq,
   filesByPath: { ...s.filesByPath },
   fileRevsById: { ...s.fileRevsById },
@@ -186,8 +188,9 @@ async function commitTrackedDeletion(params: {
   return true;
 }
 
-function initMutablePushState(loaded: SyncStateSnapshot): MutablePushState {
+function initMutablePushState(vaultId: string, loaded: SyncStateSnapshot): MutablePushState {
   return {
+    vaultId,
     lastSyncedSeq: loaded.lastSyncedSeq,
     filesByPath: { ...loaded.filesByPath },
     fileRevsById: { ...loaded.fileRevsById },
@@ -199,7 +202,7 @@ function initMutablePushState(loaded: SyncStateSnapshot): MutablePushState {
 export async function executeOutboundPush(ctx: PushExecutionContext): Promise<PushSummary> {
   const loaded = await ctx.stateStore.load();
   const preScanTracked = Object.values(loaded.filesByPath);
-  const state = initMutablePushState(loaded);
+  const state = initMutablePushState(ctx.vaultId, loaded);
   const conflicts: SyncConflict[] = [];
   const plan = await buildOutboundScanPlan({
     vaultStorage: ctx.vaultStorage,

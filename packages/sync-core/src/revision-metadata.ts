@@ -134,6 +134,7 @@ export class InMemorySyncStateStore implements SyncStateStore {
 
   async load(): Promise<SyncStateSnapshot> {
     return {
+      ...(this.snapshot.vaultId !== undefined ? { vaultId: this.snapshot.vaultId } : {}),
       lastSyncedSeq: this.snapshot.lastSyncedSeq,
       filesByPath: { ...this.snapshot.filesByPath },
       fileRevsById: { ...this.snapshot.fileRevsById },
@@ -143,6 +144,7 @@ export class InMemorySyncStateStore implements SyncStateStore {
 
   async save(snapshot: SyncStateSnapshot): Promise<void> {
     this.snapshot = {
+      ...(snapshot.vaultId !== undefined ? { vaultId: snapshot.vaultId } : {}),
       lastSyncedSeq: snapshot.lastSyncedSeq,
       filesByPath: { ...snapshot.filesByPath },
       fileRevsById: { ...snapshot.fileRevsById },

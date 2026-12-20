@@ -71,6 +71,7 @@ export interface TrackedFileState {
 }
 
 export interface SyncStateSnapshot {
+  readonly vaultId?: string;
   readonly lastSyncedSeq: number;
   readonly filesByPath: Readonly<Record<string, TrackedFileState>>;
   readonly fileRevsById: Readonly<Record<string, number>>;

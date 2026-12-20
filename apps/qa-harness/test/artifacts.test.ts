@@ -27,6 +27,20 @@ afterEach(async () => {
   }
 });
 
+function stubSyncVaultMethods(getDiag: () => Promise<PeerDiagnosticsSnapshot>) {
+  return {
+    pairDevice: () => getDiag(),
+    syncNow: () => getDiag(),
+    updateSettings: () => getDiag(),
+    waitForDiagnostics: () => getDiag(),
+    vaultCreateModify: async () => undefined,
+    vaultRename: async () => undefined,
+    vaultDelete: async () => undefined,
+    vaultListFiles: async () => [] as readonly string[],
+    vaultReadBinary: async () => new Uint8Array(0),
+  };
+}
+
 function createHealthyMockPeer(): ObsidianPeerHandle {
   const diag: PeerDiagnosticsSnapshot = {
     pluginId: "obsidian-cloud-sync",
@@ -44,6 +58,11 @@ function createHealthyMockPeer(): ObsidianPeerHandle {
       vaultReady: true,
     },
     lastError: null,
+    enrolledDeviceId: "dev_macos_mock",
+    syncState: "idle",
+    lastSyncedSeq: 2,
+    trackedFileCount: 2,
+    wsConnected: true,
   };
   return {
     kind: "macos",
@@ -53,6 +72,7 @@ function createHealthyMockPeer(): ObsidianPeerHandle {
     vaultDir: "/tmp/qa/macos-vault",
     getDiagnostics: async () => diag,
     probeConnection: async () => diag,
+    ...stubSyncVaultMethods(async () => diag),
     captureScreenshot: async (filePath) => {
       await writeFile(filePath, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
     },
@@ -65,18 +85,18 @@ function createHealthyMockPeer(): ObsidianPeerHandle {
 }
 
 function createCrashedMockPeer(): ObsidianPeerHandle {
+  const rejectCdp = async (): Promise<PeerDiagnosticsSnapshot> => {
+    throw new Error("CDP target closed");
+  };
   return {
     kind: "linux-docker",
     deviceLabel: "Crashed Linux Peer",
     cdpPort: 9444,
     userDataDir: "/tmp/qa/linux-user-data",
     vaultDir: "/tmp/qa/linux-vault",
-    getDiagnostics: async () => {
-      throw new Error("CDP target closed");
-    },
-    probeConnection: async () => {
-      throw new Error("CDP target closed");
-    },
+    getDiagnostics: rejectCdp,
+    probeConnection: rejectCdp,
+    ...stubSyncVaultMethods(rejectCdp),
     captureScreenshot: async () => {
       throw new Error("Renderer crashed");
     },

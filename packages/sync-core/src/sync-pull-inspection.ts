@@ -176,16 +176,9 @@ export function checkInboundLocalEditConflict(params: {
   readonly diskAtTarget: DiskFileProbe;
   readonly diskAtExisting: DiskFileProbe | null;
   readonly filesByPath: Readonly<Record<string, TrackedFileState>>;
+  readonly rawByNfc?: ReadonlyMap<string, string>;
 }): SyncConflict | null {
-  const {
-    targetPath,
-    existing,
-    record,
-    remotePlainSha256,
-    diskAtTarget,
-    diskAtExisting,
-    filesByPath,
-  } = params;
+  const { targetPath, existing, record, remotePlainSha256, diskAtTarget, diskAtExisting } = params;
   if (existing && diskAtExisting) {
     const originConflict = checkTrackedOriginConflict({
       existing,
@@ -195,13 +188,20 @@ export function checkInboundLocalEditConflict(params: {
       diskAtTarget,
       diskAtExisting,
     });
-    if (originConflict !== null) {
-      return originConflict;
-    }
+    if (originConflict !== null) return originConflict;
   }
   if (diskAtTarget.exists && diskAtTarget.sha256 !== remotePlainSha256) {
-    const trackedAtTarget = filesByPath[targetPath];
-    if (!trackedAtTarget || trackedAtTarget.fileId !== record.fileId) {
+    const isCaseAliasOfCleanExisting =
+      existing !== undefined &&
+      existing.path !== targetPath &&
+      !(params.rawByNfc?.has(targetPath) ?? false) &&
+      canonicalCaseKey(existing.path) === canonicalCaseKey(targetPath) &&
+      diskAtTarget.sha256 === existing.plainSha256;
+    const trackedAtTarget = params.filesByPath[targetPath];
+    if (
+      !isCaseAliasOfCleanExisting &&
+      (!trackedAtTarget || trackedAtTarget.fileId !== record.fileId)
+    ) {
       return {
         path: targetPath,
         fileId: record.fileId,
@@ -244,6 +244,7 @@ export async function probeInboundUpsertSafety(params: {
     diskAtTarget,
     diskAtExisting,
     filesByPath,
+    rawByNfc,
   });
   return editConflict !== null ? { ok: false, conflict: editConflict } : { ok: true, diskAtTarget };
 }

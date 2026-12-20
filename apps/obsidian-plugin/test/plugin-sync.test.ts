@@ -467,6 +467,38 @@ describe("obsidian-cloud-sync Wave 2A plugin integration (pairDevice, syncNow, b
     expect(unpairedPlugin.getDiagnostics().syncState).toBe("error");
     unpairedPlugin.onunload();
 
+    // Switching vaultId via updateSettings() tears down old WS session, blocks unpaired syncNow(),
+    // and survives plugin reload without leaking the previous vault's stateStore or credentials!
+    await plugin1.updateSettings({ vaultId: "vault-plugin-switched" });
+    expect(plugin1.getDiagnostics().wsConnected).toBe(false);
+    expect(plugin1.getDiagnostics().enrolledDeviceId).toBeNull();
+    expect(plugin1.getDiagnostics().lastSyncedSeq).toBe(0);
+    expect(plugin1.getDiagnostics().trackedFileCount).toBe(0);
+
+    // syncNow() before re-pairing is a clean no-op (does not push old vault's credentials/files)
+    const prePairDiag = await plugin1.syncNow();
+    expect(prePairDiag.syncState).toBe("idle");
+    expect(prePairDiag.enrolledDeviceId).toBeNull();
+
+    // Simulate reload into the new unpaired vaultId before pairing
+    plugin1.onunload();
+    await plugin1.onload();
+    expect(plugin1.getDiagnostics().enrolledDeviceId).toBeNull();
+    expect(plugin1.getDiagnostics().lastSyncedSeq).toBe(0);
+
+    vault1.files.clear();
+    vault1.putText("FreshVault.md", "Fresh vault content");
+    const { pairingCode: switchedCode } = await createPairingCode({
+      serverUrl,
+      vaultId: "vault-plugin-switched",
+      authToken: BOOTSTRAP_SECRET,
+    });
+    const switchedDiag = await plugin1.pairDevice({ pairingCode: switchedCode });
+    expect(switchedDiag.vaultId).toBe("vault-plugin-switched");
+    expect(switchedDiag.lastSyncedSeq).toBe(1);
+    expect(switchedDiag.trackedFileCount).toBe(1);
+    expect(switchedDiag.syncState).toBe("idle");
+
     plugin1.onunload();
     plugin2.onunload();
   });

@@ -4,13 +4,17 @@ import { fileURLToPath } from "node:url";
 import { PROTOCOL_VERSION, type ProtocolVersion } from "@ocs/protocol";
 import { build } from "esbuild";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
+import {
+  createLocalBackendInspector,
+  DEFAULT_LOCAL_BOOTSTRAP_SECRET,
+  type LocalBackendInspector,
+} from "./backend-storage-inspector.js";
 
 const DEFAULT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const WORKER_NAME = "obsidian-sync-worker";
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
 export const QA_TARGETS = ["local", "staging"] as const;
-
 export type QaTarget = (typeof QA_TARGETS)[number];
 
 export interface QaHarnessConfig {
@@ -30,6 +34,8 @@ export interface QaBackendTarget {
   readonly macosServerUrl: string;
   readonly linuxDockerServerUrl: string;
   readonly port: number | null;
+  readonly bootstrapEnrollmentSecret: string | null;
+  readonly inspector: LocalBackendInspector | null;
   checkHealth(): Promise<void>;
   close(): Promise<void>;
 }
@@ -39,6 +45,7 @@ export interface StartQaBackendOptions {
   readonly workDir: string;
   readonly repoRoot?: string;
   readonly stagingUrl?: string;
+  readonly bootstrapEnrollmentSecret?: string;
   readonly allowInsecureLocalHttp?: boolean;
   readonly localBindHost?: string;
   readonly env?: NodeJS.ProcessEnv;
@@ -48,22 +55,15 @@ export interface StartQaBackendOptions {
 
 export function resolveQaTarget(rawTarget?: string): QaTarget {
   const normalized = rawTarget?.trim();
-  if (!normalized || normalized === "local") {
-    return "local";
-  }
-  if (normalized === "staging") {
-    return "staging";
-  }
+  if (!normalized || normalized === "local") return "local";
+  if (normalized === "staging") return "staging";
   throw new RangeError(
     `Unsupported QA_TARGET "${normalized}". Expected one of: ${QA_TARGETS.join(", ")}.`,
   );
 }
 
 export function createQaHarnessConfig(rawTarget?: string): QaHarnessConfig {
-  return {
-    target: resolveQaTarget(rawTarget),
-    protocolVersion: PROTOCOL_VERSION,
-  };
+  return { target: resolveQaTarget(rawTarget), protocolVersion: PROTOCOL_VERSION };
 }
 
 export function normalizeStagingServerUrl(
@@ -122,10 +122,7 @@ async function verifyWorkerHealthEndpoint(baseUrl: string): Promise<void> {
 async function bundleWorkerForLocalQa(
   repoRoot: string,
   workDir: string,
-): Promise<{
-  readonly distDir: string;
-  readonly outfile: string;
-}> {
+): Promise<{ readonly distDir: string; readonly outfile: string }> {
   const distDir = path.join(workDir, "worker-dist");
   const outfile = path.join(distDir, "index.js");
   await mkdir(distDir, { recursive: true });
@@ -143,29 +140,30 @@ async function bundleWorkerForLocalQa(
   return { distDir, outfile };
 }
 
-function createLocalBackendHandle(
-  mf: Miniflare,
-  port: number,
-  cleanupHook?: () => Promise<void> | void,
-): QaBackendTarget {
+function createLocalBackendHandle(params: {
+  readonly mf: Miniflare;
+  readonly port: number;
+  readonly bootstrapEnrollmentSecret: string;
+  readonly cleanupHook?: () => Promise<void> | void;
+}): QaBackendTarget {
+  const { mf, port, bootstrapEnrollmentSecret, cleanupHook } = params;
   const macosServerUrl = `http://127.0.0.1:${port}`;
   const linuxDockerServerUrl = `http://host.docker.internal:${port}`;
+  const inspector = createLocalBackendInspector(mf);
   let closed = false;
   return {
     target: "local",
     macosServerUrl,
     linuxDockerServerUrl,
     port,
+    bootstrapEnrollmentSecret,
+    inspector,
     checkHealth: () => verifyWorkerHealthEndpoint(macosServerUrl),
     async close(): Promise<void> {
-      if (closed) {
-        return;
-      }
+      if (closed) return;
       closed = true;
       try {
-        if (cleanupHook) {
-          await cleanupHook();
-        }
+        if (cleanupHook) await cleanupHook();
       } finally {
         await mf.dispose();
       }
@@ -173,26 +171,43 @@ function createLocalBackendHandle(
   };
 }
 
-async function startLocalBackendTarget(options: StartQaBackendOptions): Promise<QaBackendTarget> {
-  const repoRoot = path.resolve(options.repoRoot ?? DEFAULT_REPO_ROOT);
-  const { distDir, outfile } = await bundleWorkerForLocalQa(repoRoot, options.workDir);
-  const mf = new Miniflare({
+function createLocalMiniflareInstance(params: {
+  readonly distDir: string;
+  readonly outfile: string;
+  readonly host: string;
+  readonly bootstrapSecret: string;
+}): Miniflare {
+  return new Miniflare({
     ...convertV4MiniflareOptions({
       name: WORKER_NAME,
       modules: true,
-      modulesRoot: distDir,
-      scriptPath: outfile,
+      modulesRoot: params.distDir,
+      scriptPath: params.outfile,
       compatibilityDate: "2025-04-01",
-      host: options.localBindHost ?? "127.0.0.1",
+      host: params.host,
       port: 0,
+      bindings: { BOOTSTRAP_ENROLLMENT_SECRET: params.bootstrapSecret },
       durableObjects: {
-        VAULT_COORDINATOR: {
-          className: "VaultCoordinator",
-          useSQLite: true,
-        },
+        VAULT_COORDINATOR: { className: "VaultCoordinator", useSQLite: true },
       },
       r2Buckets: ["BLOBS"],
     }),
+  });
+}
+
+async function startLocalBackendTarget(options: StartQaBackendOptions): Promise<QaBackendTarget> {
+  const env = options.env ?? process.env;
+  const bootstrapSecret =
+    options.bootstrapEnrollmentSecret?.trim() ||
+    env.QA_BOOTSTRAP_ENROLLMENT_SECRET?.trim() ||
+    DEFAULT_LOCAL_BOOTSTRAP_SECRET;
+  const repoRoot = path.resolve(options.repoRoot ?? DEFAULT_REPO_ROOT);
+  const { distDir, outfile } = await bundleWorkerForLocalQa(repoRoot, options.workDir);
+  const mf = createLocalMiniflareInstance({
+    distDir,
+    outfile,
+    host: options.localBindHost ?? "127.0.0.1",
+    bootstrapSecret,
   });
 
   try {
@@ -201,7 +216,12 @@ async function startLocalBackendTarget(options: StartQaBackendOptions): Promise<
     if (!Number.isInteger(port) || port <= 0) {
       throw new Error(`Miniflare resolved invalid listening port "${readyUrl.port}"`);
     }
-    const handle = createLocalBackendHandle(mf, port, options.cleanupHook);
+    const handle = createLocalBackendHandle({
+      mf,
+      port,
+      bootstrapEnrollmentSecret: bootstrapSecret,
+      ...(options.cleanupHook ? { cleanupHook: options.cleanupHook } : {}),
+    });
     if (options.verifyHealthOnStart !== false) {
       await handle.checkHealth();
     }
@@ -214,11 +234,14 @@ async function startLocalBackendTarget(options: StartQaBackendOptions): Promise<
 
 async function startStagingBackendTarget(options: StartQaBackendOptions): Promise<QaBackendTarget> {
   const env = options.env ?? process.env;
+  const cleanupHook = options.cleanupHook;
   const serverUrl = normalizeStagingServerUrl(options.stagingUrl ?? env.QA_STAGING_URL, {
     ...(options.allowInsecureLocalHttp !== undefined
       ? { allowInsecureLocalHttp: options.allowInsecureLocalHttp }
       : {}),
   });
+  const bootstrapSecret =
+    options.bootstrapEnrollmentSecret?.trim() || env.QA_BOOTSTRAP_ENROLLMENT_SECRET?.trim() || null;
   if (options.verifyHealthOnStart !== false) {
     await verifyWorkerHealthEndpoint(serverUrl);
   }
@@ -228,15 +251,13 @@ async function startStagingBackendTarget(options: StartQaBackendOptions): Promis
     macosServerUrl: serverUrl,
     linuxDockerServerUrl: serverUrl,
     port: null,
+    bootstrapEnrollmentSecret: bootstrapSecret,
+    inspector: null,
     checkHealth: () => verifyWorkerHealthEndpoint(serverUrl),
     async close(): Promise<void> {
-      if (closed) {
-        return;
-      }
+      if (closed) return;
       closed = true;
-      if (options.cleanupHook) {
-        await options.cleanupHook();
-      }
+      if (cleanupHook) await cleanupHook();
     },
   };
 }

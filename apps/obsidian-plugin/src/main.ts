@@ -168,6 +168,7 @@ export default class ObsidianCloudSyncPlugin extends Plugin {
     if (typeof this.saveData === "function") {
       await this.saveData(serializeSettingsForSave(this.currentSettings));
     }
+    this.syncController.handleSettingsUpdated();
   }
 
   getDiagnostics(): PluginDiagnosticsSnapshot {

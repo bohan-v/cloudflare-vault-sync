@@ -2,7 +2,11 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
 import path from "node:path";
-import { connectObsidianCdpBridge, type ObsidianCdpBridge } from "./cdp-bridge.js";
+import {
+  bindPeerBridgeMethods,
+  connectObsidianCdpBridge,
+  type ObsidianCdpBridge,
+} from "./cdp-bridge.js";
 import type { ObsidianPeerHandle } from "./peer-types.js";
 import {
   allocateLoopbackPort,
@@ -161,12 +165,9 @@ function createMacosPeerHandle(params: {
     cdpPort: params.cdpPort,
     userDataDir: params.userDataDir,
     vaultDir: params.vaultDir,
-    getDiagnostics: () => params.bridge.getDiagnostics(),
-    probeConnection: () => params.bridge.probeConnection(),
-    captureScreenshot: (filePath) => params.bridge.captureScreenshot(filePath),
+    ...bindPeerBridgeMethods(params.bridge),
     getStdout: async () => params.stdoutLog.read(),
     getStderr: async () => params.stderrLog.read(),
-    getConsoleLogs: () => params.bridge.getConsoleLogs(),
     isRunning: async () =>
       params.child.exitCode === null &&
       params.child.signalCode === null &&

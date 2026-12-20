@@ -5,6 +5,7 @@ export interface ExecCommandOptions {
   readonly timeoutMs?: number;
   readonly env?: NodeJS.ProcessEnv;
   readonly cwd?: string;
+  readonly stdinBytes?: Uint8Array;
 }
 
 export interface ExecCommandResult {
@@ -80,7 +81,7 @@ export function execCommand(
   options: ExecCommandOptions = {},
 ): Promise<ExecCommandResult> {
   return new Promise((resolve, reject) => {
-    execFile(
+    const child = execFile(
       file,
       [...args],
       {
@@ -107,6 +108,16 @@ export function execCommand(
         resolve({ exitCode: errWithCode.status ?? 1, stdout, stderr });
       },
     );
+    if (options.stdinBytes !== undefined) {
+      child.stdin?.on("error", () => undefined);
+      child.stdin?.end(
+        Buffer.from(
+          options.stdinBytes.buffer,
+          options.stdinBytes.byteOffset,
+          options.stdinBytes.byteLength,
+        ),
+      );
+    }
   });
 }
 

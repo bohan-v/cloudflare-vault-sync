@@ -2,6 +2,9 @@ import type { DevicePlatform } from "@ocs/protocol";
 import {
   decodeVaultMasterKey,
   encodeVaultMasterKey,
+  generateVaultMasterKey,
+  type HttpTransport,
+  pairDevice,
   type SecretStore,
   type VaultMasterKey,
 } from "@ocs/sync-core";
@@ -10,6 +13,7 @@ import { Platform } from "obsidian";
 export const SECRET_KEY_DEVICE_TOKEN = "ocs-device-token" as const;
 export const SECRET_KEY_DEVICE_ID = "ocs-device-id" as const;
 export const SECRET_KEY_VAULT_MASTER_KEY = "ocs-vault-master-key" as const;
+export const SECRET_KEY_BOUND_VAULT_ID = "ocs-vault-id" as const;
 
 const DEVICE_TOKEN_ALIASES: readonly string[] = [SECRET_KEY_DEVICE_TOKEN, "device-token"];
 const DEVICE_ID_ALIASES: readonly string[] = [SECRET_KEY_DEVICE_ID, "device-id"];
@@ -34,13 +38,33 @@ async function getFirstPresentSecret(
   return null;
 }
 
-export async function readStoredDeviceId(store: SecretStore): Promise<string | null> {
+async function matchesExpectedVault(
+  store: SecretStore,
+  expectedVaultId?: string,
+): Promise<boolean> {
+  if (expectedVaultId === undefined) return true;
+  const boundVault = await store.getSecret(SECRET_KEY_BOUND_VAULT_ID);
+  if (boundVault === null || boundVault.trim().length === 0) return true;
+  return boundVault.trim() === expectedVaultId.trim();
+}
+
+export async function readStoredDeviceId(
+  store: SecretStore,
+  expectedVaultId?: string,
+): Promise<string | null> {
+  if (!(await matchesExpectedVault(store, expectedVaultId))) {
+    return null;
+  }
   return getFirstPresentSecret(store, DEVICE_ID_ALIASES);
 }
 
 export async function readStoredSyncCredentials(
   store: SecretStore,
+  expectedVaultId?: string,
 ): Promise<StoredSyncCredentials | null> {
+  if (!(await matchesExpectedVault(store, expectedVaultId))) {
+    return null;
+  }
   const [deviceToken, deviceId, rawVmk] = await Promise.all([
     getFirstPresentSecret(store, DEVICE_TOKEN_ALIASES),
     getFirstPresentSecret(store, DEVICE_ID_ALIASES),
@@ -64,12 +88,43 @@ export async function saveStoredSyncCredentials(
     readonly deviceToken: string;
     readonly deviceId: string;
     readonly vaultMasterKey: VaultMasterKey;
+    readonly vaultId?: string;
   },
 ): Promise<void> {
   const encodedVmk = encodeVaultMasterKey(credentials.vaultMasterKey);
   await store.setSecret(SECRET_KEY_DEVICE_TOKEN, credentials.deviceToken);
   await store.setSecret(SECRET_KEY_DEVICE_ID, credentials.deviceId);
   await store.setSecret(SECRET_KEY_VAULT_MASTER_KEY, encodedVmk);
+  if (credentials.vaultId !== undefined && credentials.vaultId.trim().length > 0) {
+    await store.setSecret(SECRET_KEY_BOUND_VAULT_ID, credentials.vaultId.trim());
+  }
+}
+
+export async function requestPairingTokensForDevice(params: {
+  readonly serverUrl: string;
+  readonly vaultId: string;
+  readonly pairingCode: string;
+  readonly deviceLabel: string;
+  readonly vaultMasterKeyBase64Url?: string;
+  readonly transport?: HttpTransport;
+}): Promise<{
+  readonly deviceToken: string;
+  readonly deviceId: string;
+  readonly vaultMasterKey: Uint8Array<ArrayBuffer>;
+}> {
+  const vaultMasterKey =
+    params.vaultMasterKeyBase64Url !== undefined
+      ? decodeVaultMasterKey(params.vaultMasterKeyBase64Url)
+      : generateVaultMasterKey();
+  const paired = await pairDevice({
+    serverUrl: params.serverUrl,
+    vaultId: params.vaultId,
+    pairingCode: params.pairingCode.trim(),
+    deviceLabel: params.deviceLabel.trim() || "Obsidian Device",
+    platform: detectObsidianPlatform(),
+    ...(params.transport ? { transport: params.transport } : {}),
+  });
+  return { deviceToken: paired.deviceToken, deviceId: paired.deviceId, vaultMasterKey };
 }
 
 export function detectObsidianPlatform(): DevicePlatform {

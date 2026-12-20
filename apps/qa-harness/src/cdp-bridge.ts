@@ -1,27 +1,14 @@
-import { PROTOCOL_VERSION, safeParseHandshakeResponse } from "@ocs/protocol";
 import { type Browser, chromium, type Page } from "playwright-core";
-import type {
-  PeerConnectionState,
-  PeerDiagnosticsSnapshot,
-  PeerSecretBackendKind,
-} from "./peer-types.js";
+import {
+  createCdpSyncActions,
+  type ObsidianCdpSyncActions,
+  SYNC_PLUGIN_ID,
+} from "./cdp-sync-actions.js";
+import { createCdpVaultOps, type ObsidianCdpVaultOps } from "./cdp-vault-ops.js";
+import type { ObsidianPeerHandle } from "./peer-types.js";
 import { sleepMs } from "./process-exec.js";
 
-const PLUGIN_ID = "obsidian-cloud-sync";
 const MAX_CONSOLE_ENTRIES = 500;
-const VALID_CONNECTION_STATES = new Set<PeerConnectionState>([
-  "unconfigured",
-  "probing",
-  "ready",
-  "incompatible",
-  "error",
-]);
-const VALID_SECRET_BACKENDS = new Set<PeerSecretBackendKind>(["obsidian-keychain", "qa-profile"]);
-
-interface ObsidianRendererPluginInstance {
-  getDiagnostics(): unknown;
-  probeConnection(): Promise<unknown>;
-}
 
 interface ObsidianRendererGlobal {
   app?: {
@@ -30,7 +17,7 @@ interface ObsidianRendererGlobal {
     };
     plugins?: {
       enabledPlugins: Set<string>;
-      plugins: Record<string, ObsidianRendererPluginInstance | undefined>;
+      plugins: Record<string, unknown>;
       setEnable(enabled: boolean): Promise<void>;
       enablePluginAndSave(id: string): Promise<void>;
     };
@@ -45,55 +32,44 @@ export interface ConnectCdpBridgeOptions {
   readonly getFailureContext?: () => Promise<string>;
 }
 
-export interface ObsidianCdpBridge {
-  getDiagnostics(): Promise<PeerDiagnosticsSnapshot>;
-  probeConnection(): Promise<PeerDiagnosticsSnapshot>;
+export interface ObsidianCdpBridge extends ObsidianCdpSyncActions, ObsidianCdpVaultOps {
   captureScreenshot(filePath: string): Promise<void>;
   getConsoleLogs(): readonly string[];
   close(): Promise<void>;
 }
 
-function parseDiagnosticsPayload(raw: unknown): PeerDiagnosticsSnapshot {
-  if (typeof raw !== "object" || raw === null) {
-    throw new Error("Plugin diagnostics payload is not an object");
-  }
-  const rec = raw as Record<string, unknown>;
-  const state = rec.connectionState;
-  const backend = rec.secretBackend;
-  if (
-    typeof rec.pluginId !== "string" ||
-    typeof rec.pluginVersion !== "string" ||
-    rec.protocolVersion !== PROTOCOL_VERSION ||
-    typeof state !== "string" ||
-    !VALID_CONNECTION_STATES.has(state as PeerConnectionState) ||
-    typeof rec.serverUrl !== "string" ||
-    typeof rec.vaultId !== "string" ||
-    typeof backend !== "string" ||
-    !VALID_SECRET_BACKENDS.has(backend as PeerSecretBackendKind) ||
-    (rec.lastError !== null && typeof rec.lastError !== "string")
-  ) {
-    throw new Error(`Malformed plugin diagnostics snapshot: ${JSON.stringify(raw)}`);
-  }
+export type BoundPeerBridgeMethods = Pick<
+  ObsidianPeerHandle,
+  | "getDiagnostics"
+  | "probeConnection"
+  | "pairDevice"
+  | "syncNow"
+  | "updateSettings"
+  | "waitForDiagnostics"
+  | "vaultCreateModify"
+  | "vaultRename"
+  | "vaultDelete"
+  | "vaultListFiles"
+  | "vaultReadBinary"
+  | "captureScreenshot"
+  | "getConsoleLogs"
+>;
 
-  let parsedHandshake = null;
-  if (rec.lastHandshake !== null && rec.lastHandshake !== undefined) {
-    const hs = safeParseHandshakeResponse(rec.lastHandshake);
-    if (!hs.success) {
-      throw new Error(`Invalid handshake in plugin diagnostics: ${hs.message}`);
-    }
-    parsedHandshake = hs.value;
-  }
-
+export function bindPeerBridgeMethods(bridge: ObsidianCdpBridge): BoundPeerBridgeMethods {
   return {
-    pluginId: rec.pluginId,
-    pluginVersion: rec.pluginVersion,
-    protocolVersion: PROTOCOL_VERSION,
-    connectionState: state as PeerConnectionState,
-    serverUrl: rec.serverUrl,
-    vaultId: rec.vaultId,
-    secretBackend: backend as PeerSecretBackendKind,
-    lastHandshake: parsedHandshake,
-    lastError: rec.lastError,
+    getDiagnostics: () => bridge.getDiagnostics(),
+    probeConnection: () => bridge.probeConnection(),
+    pairDevice: (opts) => bridge.pairDevice(opts),
+    syncNow: () => bridge.syncNow(),
+    updateSettings: (patch) => bridge.updateSettings(patch),
+    waitForDiagnostics: (predicate, opts) => bridge.waitForDiagnostics(predicate, opts),
+    vaultCreateModify: (vaultPath, content) => bridge.vaultCreateModify(vaultPath, content),
+    vaultRename: (oldPath, newPath) => bridge.vaultRename(oldPath, newPath),
+    vaultDelete: (vaultPath) => bridge.vaultDelete(vaultPath),
+    vaultListFiles: () => bridge.vaultListFiles(),
+    vaultReadBinary: (vaultPath) => bridge.vaultReadBinary(vaultPath),
+    captureScreenshot: (filePath) => bridge.captureScreenshot(filePath),
+    getConsoleLogs: () => bridge.getConsoleLogs(),
   };
 }
 
@@ -192,37 +168,19 @@ async function activateSyncPluginOnPage(page: Page, pluginId: string): Promise<v
 function createBridgeHandle(
   page: Page,
   browser: Browser,
+  peerLabel: string,
   consoleLogs: readonly string[],
 ): ObsidianCdpBridge {
+  const getConsoleLogs = (): readonly string[] => [...consoleLogs];
+  const syncActions = createCdpSyncActions({ page, peerLabel, getConsoleLogs });
+  const vaultOps = createCdpVaultOps(page, peerLabel);
   return {
-    async getDiagnostics(): Promise<PeerDiagnosticsSnapshot> {
-      const raw = await page.evaluate((id) => {
-        const win = globalThis as unknown as ObsidianRendererGlobal;
-        const plugin = win.app?.plugins?.plugins[id];
-        if (!plugin) {
-          throw new Error(`Plugin "${id}" is not loaded`);
-        }
-        return plugin.getDiagnostics();
-      }, PLUGIN_ID);
-      return parseDiagnosticsPayload(raw);
-    },
-    async probeConnection(): Promise<PeerDiagnosticsSnapshot> {
-      const raw = await page.evaluate(async (id) => {
-        const win = globalThis as unknown as ObsidianRendererGlobal;
-        const plugin = win.app?.plugins?.plugins[id];
-        if (!plugin) {
-          throw new Error(`Plugin "${id}" is not loaded`);
-        }
-        return await plugin.probeConnection();
-      }, PLUGIN_ID);
-      return parseDiagnosticsPayload(raw);
-    },
+    ...syncActions,
+    ...vaultOps,
     async captureScreenshot(filePath: string): Promise<void> {
       await page.screenshot({ path: filePath, fullPage: true });
     },
-    getConsoleLogs(): readonly string[] {
-      return [...consoleLogs];
-    },
+    getConsoleLogs,
     async close(): Promise<void> {
       await browser.close().catch(() => undefined);
     },
@@ -260,11 +218,11 @@ export async function connectObsidianCdpBridge(
     const page = await locateVaultPage(browser, options, deadline);
     attachConsoleCollectors(page, consoleLogs);
     await withDeadline(
-      activateSyncPluginOnPage(page, PLUGIN_ID),
+      activateSyncPluginOnPage(page, SYNC_PLUGIN_ID),
       deadline,
-      `activating plugin "${PLUGIN_ID}" on "${options.peerLabel}"`,
+      `activating plugin "${SYNC_PLUGIN_ID}" on "${options.peerLabel}"`,
     );
-    return createBridgeHandle(page, browser, consoleLogs);
+    return createBridgeHandle(page, browser, options.peerLabel, consoleLogs);
   } catch (err) {
     await browser.close().catch(() => undefined);
     throw err;

@@ -11,6 +11,7 @@ import {
 import {
   ensureLinuxObsidianImage,
   type LinuxDockerObsidianPeer,
+  type LinuxVaultStorageMode,
   startLinuxDockerObsidianPeer,
 } from "./linux-docker-peer.js";
 import { type MacosObsidianPeer, startMacosObsidianPeer } from "./macos-peer.js";
@@ -20,6 +21,8 @@ export interface StartDualObsidianClusterOptions {
   readonly target?: QaTarget | string;
   readonly vaultId?: string;
   readonly qaSecrets?: Record<string, string>;
+  readonly linuxVaultMode?: LinuxVaultStorageMode;
+  readonly bootstrapEnrollmentSecret?: string;
   readonly repoRoot?: string;
   readonly stagingUrl?: string;
   readonly env?: NodeJS.ProcessEnv;
@@ -74,14 +77,15 @@ async function launchPeersWithRollback(params: {
         options,
       }),
     ),
-    startLinuxDockerObsidianPeer(
-      buildCommonPeerStartOptions({
+    startLinuxDockerObsidianPeer({
+      ...buildCommonPeerStartOptions({
         runRoot,
         vaultId,
         serverUrl: backend.linuxDockerServerUrl,
         options,
       }),
-    ),
+      ...(options.linuxVaultMode ? { linuxVaultMode: options.linuxVaultMode } : {}),
+    }),
   ]);
 
   if (macosRes.status === "fulfilled" && linuxRes.status === "fulfilled") {
@@ -142,6 +146,9 @@ export class DualObsidianQaCluster {
         repoRoot: runRoot.repoRoot,
         target: resolvedTarget,
         ...(options.stagingUrl !== undefined ? { stagingUrl: options.stagingUrl } : {}),
+        ...(options.bootstrapEnrollmentSecret !== undefined
+          ? { bootstrapEnrollmentSecret: options.bootstrapEnrollmentSecret }
+          : {}),
         ...(options.env ? { env: options.env } : {}),
       });
       const peers = await launchPeersWithRollback({ runRoot, vaultId, backend, options });
@@ -217,18 +224,10 @@ export class DualObsidianQaCluster {
       (err: unknown) => err,
     );
 
-    if (macosClose.status === "rejected") {
-      throw macosClose.reason;
-    }
-    if (linuxClose.status === "rejected") {
-      throw linuxClose.reason;
-    }
-    if (backendClose !== null) {
-      throw backendClose;
-    }
-    if (rmErr !== null) {
-      throw rmErr;
-    }
+    if (macosClose.status === "rejected") throw macosClose.reason;
+    if (linuxClose.status === "rejected") throw linuxClose.reason;
+    if (backendClose !== null) throw backendClose;
+    if (rmErr !== null) throw rmErr;
     this.closed = true;
   }
 }

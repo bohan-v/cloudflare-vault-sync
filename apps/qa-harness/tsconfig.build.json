@@ -7,9 +7,12 @@
     "declaration": true,
     "declarationMap": true,
     "sourceMap": true,
-    "lib": ["ES2023"],
+    "lib": ["ES2023", "DOM"],
     "types": ["node"]
   },
-  "references": [{ "path": "../../packages/protocol/tsconfig.build.json" }],
+  "references": [
+    { "path": "../../packages/protocol/tsconfig.build.json" },
+    { "path": "../../packages/sync-core/tsconfig.build.json" }
+  ],
   "include": ["src/**/*.ts"]
 }

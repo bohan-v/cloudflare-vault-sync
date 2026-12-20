@@ -14,12 +14,15 @@ import {
 } from "./revision-metadata.js";
 import { pullChanges } from "./sync-api-client.js";
 import {
-  type DiskFileProbe,
+  applyRemoteDelete,
+  type RecordApplyOutcome,
+  writeVerifiedRemoteFile,
+} from "./sync-pull-apply.js";
+import {
   fetchAndVerifyRemotePlaintext,
   findTrackedByFileId,
   mapLocalRawPathsByNfc,
   probeInboundUpsertSafety,
-  readDiskSha256ForNfcPath,
   type SyncConflict,
 } from "./sync-pull-inspection.js";
 
@@ -46,87 +49,20 @@ export interface PullSummary {
 }
 
 interface MutableSyncState {
+  readonly vaultId: string;
   lastSyncedSeq: number;
   filesByPath: Record<string, TrackedFileState>;
   fileRevsById: Record<string, number>;
   pendingRemoteRecords: Record<string, WireRevisionRecord>;
 }
 
-type RecordApplyOutcome = "upsert" | "delete" | "conflict" | "noop";
-
 const toSnapshot = (s: MutableSyncState): SyncStateSnapshot => ({
+  vaultId: s.vaultId,
   lastSyncedSeq: s.lastSyncedSeq,
   filesByPath: { ...s.filesByPath },
   fileRevsById: { ...s.fileRevsById },
   pendingRemoteRecords: { ...s.pendingRemoteRecords },
 });
-
-async function applyRemoteDelete(params: {
-  readonly ctx: PullExecutionContext;
-  readonly state: MutableSyncState;
-  readonly record: WireRevisionRecord;
-  readonly existing: TrackedFileState | undefined;
-  readonly rawByNfc: Map<string, string>;
-  readonly conflicts: SyncConflict[];
-}): Promise<RecordApplyOutcome> {
-  const { ctx, state, record, existing, rawByNfc, conflicts } = params;
-  if (!existing) {
-    state.fileRevsById[record.fileId] = record.fileRev;
-    return "noop";
-  }
-  const disk = await readDiskSha256ForNfcPath(ctx.vaultStorage, existing.path, rawByNfc);
-  if (disk.exists && disk.sha256 !== existing.plainSha256) {
-    conflicts.push({
-      path: existing.path,
-      fileId: record.fileId,
-      reason: "local_modified_vs_remote_delete",
-      message: `Local edits on "${existing.path}" conflict with remote deletion`,
-    });
-    return "conflict";
-  }
-  await ctx.echoGuard.runRemoteApply([existing.path], { [existing.path]: null }, async () => {
-    if (disk.exists) {
-      await ctx.vaultStorage.remove(disk.diskPath);
-    }
-  });
-  delete state.filesByPath[existing.path];
-  rawByNfc.delete(existing.path);
-  state.fileRevsById[record.fileId] = record.fileRev;
-  return "delete";
-}
-
-async function writeVerifiedRemoteFile(params: {
-  readonly ctx: PullExecutionContext;
-  readonly targetPath: string;
-  readonly meta: RevisionMetadataEnvelope;
-  readonly plaintext: Uint8Array<ArrayBuffer>;
-  readonly existing: TrackedFileState | undefined;
-  readonly diskAtTarget: DiskFileProbe;
-  readonly rawByNfc: Map<string, string>;
-}): Promise<void> {
-  const { ctx, targetPath, meta, plaintext, existing, diskAtTarget, rawByNfc } = params;
-  const affectedPaths =
-    existing && existing.path !== targetPath ? [targetPath, existing.path] : [targetPath];
-  const expectedHashes: Record<string, string | null> = { [targetPath]: meta.plainSha256 };
-  if (existing && existing.path !== targetPath) {
-    expectedHashes[existing.path] = null;
-  }
-  await ctx.echoGuard.runRemoteApply(affectedPaths, expectedHashes, async () => {
-    await ctx.vaultStorage.writeBinary(targetPath, plaintext, {
-      mtime: meta.mtime,
-      ctime: meta.ctime,
-    });
-    if (diskAtTarget.exists && diskAtTarget.diskPath !== targetPath) {
-      await ctx.vaultStorage.remove(diskAtTarget.diskPath);
-    }
-    if (existing && existing.path !== targetPath) {
-      const oldDisk = await readDiskSha256ForNfcPath(ctx.vaultStorage, existing.path, rawByNfc);
-      if (oldDisk.exists) {
-        await ctx.vaultStorage.remove(oldDisk.diskPath);
-      }
-    }
-  });
-}
 
 function recordTrackedRemoteUpsert(params: {
   readonly state: MutableSyncState;
@@ -184,7 +120,8 @@ async function applyRemoteUpsert(params: {
   }
   const plaintext = await fetchAndVerifyRemotePlaintext({ ...ctx, record, meta });
   await writeVerifiedRemoteFile({
-    ctx,
+    vaultStorage: ctx.vaultStorage,
+    echoGuard: ctx.echoGuard,
     targetPath,
     meta,
     plaintext,
@@ -215,7 +152,15 @@ async function applySingleRecord(params: {
   }
   const existing = findTrackedByFileId(state.filesByPath, record.fileId);
   return record.op === "delete"
-    ? applyRemoteDelete({ ctx, state, record, existing, rawByNfc, conflicts })
+    ? applyRemoteDelete({
+        vaultStorage: ctx.vaultStorage,
+        echoGuard: ctx.echoGuard,
+        state,
+        record,
+        existing,
+        rawByNfc,
+        conflicts,
+      })
     : applyRemoteUpsert({ ctx, state, record, meta, existing, rawByNfc, conflicts });
 }
 
@@ -257,6 +202,7 @@ async function fetchCollapsedRemoteHeads(
 export async function executeInboundPull(ctx: PullExecutionContext): Promise<PullSummary> {
   const loaded = await ctx.stateStore.load();
   const state: MutableSyncState = {
+    vaultId: ctx.vaultId,
     lastSyncedSeq: loaded.lastSyncedSeq,
     filesByPath: { ...loaded.filesByPath },
     fileRevsById: { ...loaded.fileRevsById },

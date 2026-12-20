@@ -451,4 +451,147 @@ describe("@ocs/sync-core SyncEngine E2EE round-trip, dedup, tamper rejection & E
     expect(reloadRes.pushedUpserts).toBe(0);
     expect(reloadRes.trackedFileCount).toBe(4);
   });
+
+  it("preserves files on APFS-like case-insensitive / normalization-insensitive storage across case-only renames and NFD->NFC remote updates", async () => {
+    class ApfsLikeVaultStorage implements VaultStorage {
+      private readonly entries = new Map<
+        string,
+        { rawPath: string; bytes: Uint8Array<ArrayBuffer>; mtime: number; ctime: number }
+      >();
+
+      private apfsKey(p: string): string {
+        return p.normalize("NFD").toLowerCase();
+      }
+
+      writeRawText(rawPath: string, text: string, mtime = 1000): void {
+        const key = this.apfsKey(rawPath);
+        const prev = this.entries.get(key);
+        this.entries.set(key, {
+          rawPath: prev?.rawPath ?? rawPath,
+          bytes: utf8Encode(text),
+          mtime,
+          ctime: prev?.ctime ?? mtime,
+        });
+      }
+
+      readText(p: string): string | null {
+        const entry = this.entries.get(this.apfsKey(p));
+        return entry ? utf8Decode(entry.bytes) : null;
+      }
+
+      rawPaths(): string[] {
+        return [...this.entries.values()].map((e) => e.rawPath).sort();
+      }
+
+      async listFiles(): Promise<readonly string[]> {
+        return this.rawPaths();
+      }
+
+      async stat(p: string): Promise<VaultFileStat | null> {
+        const entry = this.entries.get(this.apfsKey(p));
+        return entry
+          ? { size: entry.bytes.byteLength, mtime: entry.mtime, ctime: entry.ctime }
+          : null;
+      }
+
+      async readBinary(p: string): Promise<Uint8Array<ArrayBuffer>> {
+        const entry = this.entries.get(this.apfsKey(p));
+        if (!entry) throw new Error(`ENOENT: ${p}`);
+        return new Uint8Array(entry.bytes);
+      }
+
+      async writeBinary(
+        p: string,
+        data: Uint8Array<ArrayBuffer>,
+        opts?: { readonly mtime?: number; readonly ctime?: number },
+      ): Promise<void> {
+        const key = this.apfsKey(p);
+        const prev = this.entries.get(key);
+        const copy = new Uint8Array(data.byteLength);
+        copy.set(data);
+        this.entries.set(key, {
+          rawPath: prev?.rawPath ?? p,
+          bytes: copy,
+          mtime: opts?.mtime ?? 2000,
+          ctime: opts?.ctime ?? prev?.ctime ?? 2000,
+        });
+      }
+
+      async remove(p: string): Promise<void> {
+        this.entries.delete(this.apfsKey(p));
+      }
+    }
+
+    const server = new FakeZeroKnowledgeServer();
+    const vmk = generateVaultMasterKey();
+    const macApfs = new ApfsLikeVaultStorage();
+    const linuxExt4 = new MemoryVaultStorage();
+
+    const nfdCafe = "Notes/Cafe\u0301-Re\u0301sume\u0301.md".normalize("NFD");
+    const nfcCafe = nfdCafe.normalize("NFC");
+    macApfs.writeRawText(nfdCafe, "Initial from APFS", 1000);
+    macApfs.writeRawText("Docs/readme.md", "v1 lowercase", 1000);
+
+    const macEngine = new SyncEngine({
+      serverUrl: "https://sync.example.com",
+      vaultId: "vault-apfs-ext4",
+      deviceToken: "ocs_dev_mac_1234567890abcdef",
+      vaultMasterKey: vmk,
+      vaultStorage: macApfs,
+      transport: server.transport,
+    });
+    const linuxEngine = new SyncEngine({
+      serverUrl: "https://sync.example.com",
+      vaultId: "vault-apfs-ext4",
+      deviceToken: "ocs_dev_linux_1234567890abcdef",
+      vaultMasterKey: vmk,
+      vaultStorage: linuxExt4,
+      transport: server.transport,
+    });
+
+    await macEngine.syncOnce();
+    await linuxEngine.syncOnce();
+    expect(linuxExt4.readText(nfcCafe)).toBe("Initial from APFS");
+    expect(linuxExt4.readText("Docs/readme.md")).toBe("v1 lowercase");
+
+    // Linux updates NFC note AND performs a case-only rename Docs/readme.md -> Docs/Readme.md
+    linuxExt4.writeText(nfcCafe, "Updated on Linux ext4", 2000);
+    await linuxExt4.remove("Docs/readme.md");
+    linuxEngine.recordLocalRename("Docs/readme.md", "Docs/Readme.md");
+    linuxExt4.writeText("Docs/Readme.md", "v2 TitleCase", 2000);
+
+    await linuxEngine.syncOnce();
+    const macPull = await macEngine.syncOnce();
+
+    expect(macPull.conflicts).toEqual([]);
+    expect(macPull.trackedFileCount).toBe(2);
+    // Neither file was deleted by post-write APFS unlink, and case-only rename updated raw entry!
+    expect(macApfs.readText(nfcCafe)).toBe("Updated on Linux ext4");
+    expect(macApfs.readText("Docs/Readme.md")).toBe("v2 TitleCase");
+    expect(macApfs.rawPaths()).toContain("Docs/Readme.md");
+
+    // Transient writeBinary failure during remote move/case-rename preserves local bytes & retries cleanly
+    await linuxExt4.remove("Docs/Readme.md");
+    linuxEngine.recordLocalRename("Docs/Readme.md", "Docs/README.md");
+    linuxExt4.writeText("Docs/README.md", "v3 AllCaps", 3000);
+    await linuxEngine.syncOnce();
+
+    let failOnce = true;
+    const origWrite = macApfs.writeBinary.bind(macApfs);
+    macApfs.writeBinary = async (p, data, opts) => {
+      if (failOnce && p === "Docs/README.md") {
+        failOnce = false;
+        throw new Error("Simulated ENOSPC during writeBinary");
+      }
+      await origWrite(p, data, opts);
+    };
+
+    await expect(macEngine.syncOnce()).rejects.toThrow(/Simulated ENOSPC/);
+    // Rollback restored Docs/Readme.md with v2 TitleCase so retry has zero false conflict!
+    expect(macApfs.readText("Docs/Readme.md")).toBe("v2 TitleCase");
+
+    const retryPull = await macEngine.syncOnce();
+    expect(retryPull.conflicts).toEqual([]);
+    expect(macApfs.readText("Docs/README.md")).toBe("v3 AllCaps");
+  });
 });

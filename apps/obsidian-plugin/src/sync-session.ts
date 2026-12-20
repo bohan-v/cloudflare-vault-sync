@@ -4,6 +4,7 @@ import {
   type SchedulerTimerHost,
   SyncEngine,
   SyncScheduler,
+  type SyncStateSnapshot,
   type SyncStateStore,
   type VaultStorage,
 } from "@ocs/sync-core";
@@ -92,6 +93,69 @@ function wireSessionListeners(params: {
     detachVault();
     detachVisibility();
   };
+}
+
+export function createVaultScopedStateStore(
+  baseStore: SyncStateStore,
+  vaultId: string,
+  isSessionActive: () => boolean,
+): SyncStateStore {
+  return {
+    async load(): Promise<SyncStateSnapshot> {
+      const snap = await baseStore.load();
+      if (snap.vaultId !== undefined && snap.vaultId !== vaultId) {
+        return {
+          vaultId,
+          lastSyncedSeq: 0,
+          filesByPath: {},
+          fileRevsById: {},
+          pendingRemoteRecords: {},
+        };
+      }
+      return { ...snap, vaultId };
+    },
+    async save(next: SyncStateSnapshot): Promise<void> {
+      if (!isSessionActive()) {
+        return;
+      }
+      await baseStore.save({ ...next, vaultId });
+    },
+  };
+}
+
+export async function resetStateStoreOnVaultChange(
+  baseStore: SyncStateStore,
+  nextVaultId: string,
+  previousBoundVaultId: string | null,
+): Promise<boolean> {
+  const prev = await baseStore.load();
+  const mismatch =
+    (prev.vaultId !== undefined && prev.vaultId !== nextVaultId) ||
+    (previousBoundVaultId !== null && previousBoundVaultId !== nextVaultId);
+  if (mismatch) {
+    await baseStore.save({
+      vaultId: nextVaultId,
+      lastSyncedSeq: 0,
+      filesByPath: {},
+      fileRevsById: {},
+      pendingRemoteRecords: {},
+    });
+  }
+  return mismatch;
+}
+
+export function disposeSyncSession(
+  session: ActiveSyncSession | null,
+  flushBeforeStop = false,
+): void {
+  if (!session) return;
+  session.detachListeners();
+  session.wsClient.close();
+  if (flushBeforeStop) {
+    void session.scheduler.flushAndStop().catch(() => undefined);
+  } else {
+    session.scheduler.stop();
+  }
 }
 
 export function createActiveSyncSession(opts: CreateSyncSessionOptions): ActiveSyncSession {
