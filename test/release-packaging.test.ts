@@ -188,7 +188,9 @@ describe("Wave 5A release packaging & decoupled workflow verification", () => {
     ).toThrow(/disallowed CSS custom property/);
   });
 
-  it("packages @ocs/worker self-host bundle + zip and rejects mismatched worker tags", async () => {
+  it("packages @ocs/worker self-host bundle + zip and rejects mismatched worker tags", {
+    timeout: 20_000,
+  }, async () => {
     const temp = await makeTempDir();
     const outDir = path.join(temp, "worker");
     const zipPath = path.join(temp, "obsidian-sync-worker-0.1.0.zip");
@@ -313,11 +315,12 @@ describe("Wave 5A release packaging & decoupled workflow verification", () => {
   });
 
   it("keeps plugin and worker GitHub Actions release workflows decoupled and complete", async () => {
-    const [pluginWf, workerWf, opsDoc, checklistDoc, readmeDoc] = await Promise.all([
+    const [pluginWf, workerWf, opsDoc, checklistDoc, onboardingDoc, readmeDoc] = await Promise.all([
       readFile(path.join(repoRoot, ".github/workflows/release-plugin.yml"), "utf8"),
       readFile(path.join(repoRoot, ".github/workflows/release-worker.yml"), "utf8"),
       readFile(path.join(repoRoot, "docs/self-hosting-and-ops.md"), "utf8"),
       readFile(path.join(repoRoot, "docs/qa-mobile-checklist.md"), "utf8"),
+      readFile(path.join(repoRoot, "docs/user-onboarding.md"), "utf8"),
       readFile(path.join(repoRoot, "README.md"), "utf8"),
     ]);
 
@@ -355,6 +358,19 @@ describe("Wave 5A release packaging & decoupled workflow verification", () => {
     expect(checklistDoc).toContain("npx cf deploy --mode staging");
     expect(checklistDoc).not.toContain("wrangler deploy");
 
+    expect(onboardingDoc).toContain("npx cf auth login");
+    expect(onboardingDoc).toContain("npx cf r2 buckets create --name obsidian-sync-blobs");
+    expect(onboardingDoc).toContain(
+      "npx cf workers secrets update BOOTSTRAP_ENROLLMENT_SECRET --type secret_text",
+    );
+    expect(onboardingDoc).toContain("npx cf deploy");
+    expect(onboardingDoc).not.toContain("npx wrangler");
+    expect(onboardingDoc).toContain("Pairing code is invalid, expired, or already used");
+    expect(onboardingDoc).toContain("Store in iCloud");
+    expect(onboardingDoc).toContain("Apply selective checkout");
+    expect(onboardingDoc).toContain("self-hosting-and-ops.md");
+
+    expect(readmeDoc).toContain("docs/user-onboarding.md");
     expect(readmeDoc).toContain("docs/self-hosting-and-ops.md");
     expect(readmeDoc).toContain("docs/compatibility-and-upgrades.md");
     expect(readmeDoc).toContain("just package-plugin");

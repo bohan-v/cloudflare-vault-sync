@@ -11,6 +11,7 @@ Zero-knowledge, end-to-end encrypted (`AES-256-GCM` + `HKDF-SHA256` + `Argon2id`
 
 ## Documentation
 
+- [**User Onboarding & Multi-Vault Setup Guide**](docs/user-onboarding.md) — Step-by-step Cloudflare server setup, first desktop vault enrollment, iPhone/Android pairing (including private `.zip` install and selective checkout), and multi-vault multi-device configuration.
 - [**Self-Hosting, `$0/mo` Sizing & Operations Guide**](docs/self-hosting-and-ops.md) — 5-minute Cloudflare Worker/DO/R2 setup, device pairing & revocation, Free-Tier cost breakdown, `"OCSBAK01"` offline backups, and retention GC.
 - [**Compatibility, Migrations & Rolling-Upgrade Policy**](docs/compatibility-and-upgrades.md) — Independent protocol/format/schema version axes, `vN` ↔ `vN-1` rolling upgrades, `SafePauseUpgradeRequired` circuit breaker, and safe rollback boundaries.
 - [**Manual Mobile Pre-Release Validation Checklist**](docs/qa-mobile-checklist.md) — 10–15 minute iOS & Android Keychain, camera/PDF, Airplane-mode conflict, selective checkout, and force-close validation runbook for stable releases.
