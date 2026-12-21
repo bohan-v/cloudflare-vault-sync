@@ -6,39 +6,8 @@ import {
   parseHandshakeResponse,
 } from "@ocs/protocol";
 import { describe, expect, it } from "vitest";
+import cloudflareConfig from "../cloudflare.config.js";
 import worker, { isAllowedCorsOrigin, VaultCoordinator, type WorkerEnv } from "../src/index.js";
-import wranglerRaw from "../wrangler.jsonc?raw";
-
-interface WranglerEnvironmentConfig {
-  readonly name?: string;
-  readonly vars?: Readonly<Record<string, string>>;
-  readonly durable_objects?: {
-    readonly bindings?: ReadonlyArray<{
-      readonly name: string;
-      readonly class_name: string;
-    }>;
-  };
-  readonly r2_buckets?: ReadonlyArray<{
-    readonly binding: string;
-    readonly bucket_name: string;
-  }>;
-}
-
-interface WranglerConfig extends WranglerEnvironmentConfig {
-  readonly compatibility_date?: string;
-  readonly migrations?: ReadonlyArray<{
-    readonly tag: string;
-    readonly new_sqlite_classes?: readonly string[];
-  }>;
-  readonly env?: {
-    readonly staging?: WranglerEnvironmentConfig;
-  };
-}
-
-function parseJsonc(raw: string): WranglerConfig {
-  const withoutLineComments = raw.replace(/^\s*\/\/.*$/gm, "");
-  return JSON.parse(withoutLineComments) as WranglerConfig;
-}
 
 describe("@ocs/worker unit tests", () => {
   const fakeEnv = {} as WorkerEnv;
@@ -194,30 +163,66 @@ describe("@ocs/worker unit tests", () => {
     });
   });
 
-  it("declares SQLite VaultCoordinator, BLOBS R2, and isolated staging bindings in wrangler.jsonc", () => {
-    const config = parseJsonc(wranglerRaw);
-    expect(config.compatibility_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-    expect(config.durable_objects?.bindings).toContainEqual({
-      name: "VAULT_COORDINATOR",
-      class_name: "VaultCoordinator",
-    });
-    expect(config.migrations?.[0]?.new_sqlite_classes).toContain("VaultCoordinator");
-    expect(config.r2_buckets).toContainEqual({
-      binding: "BLOBS",
-      bucket_name: "obsidian-sync-blobs",
-    });
-    expect(config.vars?.ALLOW_QA_VAULT_RESET).toBeUndefined();
+  it("declares SQLite VaultCoordinator, BLOBS R2, and isolated staging mode in cloudflare.config.ts", () => {
+    for (const mode of [undefined, "production"] as const) {
+      const prod = cloudflareConfig({ isPreview: false, mode });
+      expect(prod.worker.name).toBe("obsidian-sync-worker");
+      expect(prod.worker.entrypoint).toBe("src/index.ts");
+      expect(prod.worker.compatibilityDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(prod.worker.workersDev).toBe(true);
+      expect(prod.worker.previewUrls).toBe(false);
+      expect(prod.worker.env).toEqual({
+        BLOBS: {
+          type: "r2",
+          name: "obsidian-sync-blobs",
+        },
+        VAULT_COORDINATOR: {
+          type: "durable-object",
+          worker: "obsidian-sync-worker",
+          exportName: "VaultCoordinator",
+        },
+      });
+      expect("ALLOW_QA_VAULT_RESET" in prod.worker.env).toBe(false);
+      expect(prod.worker.exports).toEqual({
+        VaultCoordinator: {
+          type: "durable-object",
+          storage: "sqlite",
+        },
+      });
+    }
 
-    const staging = config.env?.staging;
-    expect(staging?.name).toBe("obsidian-sync-worker-staging");
-    expect(staging?.vars?.ALLOW_QA_VAULT_RESET).toBe("true");
-    expect(staging?.durable_objects?.bindings).toContainEqual({
-      name: "VAULT_COORDINATOR",
-      class_name: "VaultCoordinator",
+    const staging = cloudflareConfig({ isPreview: false, mode: "staging" });
+    expect(staging.worker.name).toBe("obsidian-sync-worker-staging");
+    expect(staging.worker.entrypoint).toBe("src/index.ts");
+    expect(staging.worker.compatibilityDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(staging.worker.workersDev).toBe(true);
+    expect(staging.worker.previewUrls).toBe(false);
+    expect(staging.worker.env).toEqual({
+      ALLOW_QA_VAULT_RESET: {
+        type: "text",
+        value: "true",
+      },
+      BLOBS: {
+        type: "r2",
+        name: "obsidian-sync-blobs-staging",
+      },
+      VAULT_COORDINATOR: {
+        type: "durable-object",
+        worker: "obsidian-sync-worker-staging",
+        exportName: "VaultCoordinator",
+      },
     });
-    expect(staging?.r2_buckets).toContainEqual({
-      binding: "BLOBS",
-      bucket_name: "obsidian-sync-blobs-staging",
+    expect(staging.worker.exports).toEqual({
+      VaultCoordinator: {
+        type: "durable-object",
+        storage: "sqlite",
+      },
     });
+
+    for (const invalidMode of ["stagin", "qa", "development"]) {
+      expect(() => cloudflareConfig({ isPreview: false, mode: invalidMode })).toThrow(
+        `Unknown Cloudflare config mode "${invalidMode}". Expected "production" (default) or "staging".`,
+      );
+    }
   });
 });

@@ -9,7 +9,7 @@ Automated CI and `just qa-release-gate` verify WebCrypto, IndexedDB, path portab
 ## 0. Mandatory Environment Isolation Rule
 
 - **Dedicated disposable test vault only:** Create a fresh local test vault on your desktop and mobile devices (for example `OCS-Mobile-QA-2026-04`) and use a disposable `vaultId` (for example `vault-mobile-qa-202604`). **Never** run release-candidate validation against a personal vault.
-- **Isolated staging Worker only:** Point all test devices at your isolated Cloudflare staging deployment (`wrangler deploy --env staging` -> `obsidian-sync-worker-staging` + `obsidian-sync-blobs-staging`), **never** your production Worker URL.
+- **Isolated staging Worker only:** Point all test devices at your isolated Cloudflare staging deployment (`npx cf deploy --mode staging` -> `obsidian-sync-worker-staging` + `obsidian-sync-blobs-staging`), **never** your production Worker URL.
 
 ---
 
@@ -103,7 +103,7 @@ Copy and paste the completed sign-off block into the release PR or `plugin-v*` G
 - **Date (UTC):** YYYY-MM-DD
 - **Candidate Git SHA:** `<git-sha>`
 - **Plugin Version:** `0.1.0` (`isDesktopOnly: false`)
-- **Staging Worker Version:** `0.1.0` (`--env staging`)
+- **Staging Worker Version:** `0.1.0` (`--mode staging`)
 - **Disposable Test Vault ID:** `vault-mobile-qa-...` (`qa-reset` wiped: Yes)
 - **iOS Device / OS / Obsidian:** `<e.g. iPhone 16 Pro, iOS 18.4, Obsidian 1.11.7>`
 - **Android Device / OS / Obsidian:** `<e.g. Pixel 9, Android 15, Obsidian 1.11.7>`

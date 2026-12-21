@@ -12,6 +12,7 @@ const IGNORED_DIRS = new Set([
   "node_modules",
   "dist",
   ".wrangler",
+  ".cloudflare",
   ".qa-runs",
   "coverage",
   ".git",

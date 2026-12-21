@@ -7,6 +7,7 @@ import {
   defaultRunCommand,
   parseReleaseGateCliArgs,
   runReleaseGate,
+  verifyReleaseArtifactFilesOnDisk,
 } from "../scripts/run-release-gate.mjs";
 import {
   evaluateReleaseGateReport,
@@ -343,5 +344,38 @@ describe("release-gate-report & run-release-gate orchestrator", () => {
       await readFile(path.join(symlinkReportDir, "qa-release-gate-report.json"), "utf8"),
     );
     expect(symlinkReportJson.overallAutomatedStatus).toBe("FAIL");
+
+    // 4. Verifies packaged plugin + worker release artifacts including cloudflare.example.config.ts
+    const fakeRepo = await makeTempDir("ocs-gate-artifacts-");
+    await mkdir(path.join(fakeRepo, "apps/worker"), { recursive: true });
+    await mkdir(path.join(fakeRepo, "dist/release/obsidian-cloud-sync"), { recursive: true });
+    await mkdir(path.join(fakeRepo, "dist/release/worker"), { recursive: true });
+    await writeFile(path.join(fakeRepo, "manifest.json"), '{"version":"0.1.0"}', "utf8");
+    await writeFile(path.join(fakeRepo, "apps/worker/package.json"), '{"version":"0.1.0"}', "utf8");
+    for (const rel of [
+      "dist/release/obsidian-cloud-sync/main.js",
+      "dist/release/obsidian-cloud-sync/manifest.json",
+      "dist/release/obsidian-cloud-sync/styles.css",
+      "dist/release/obsidian-cloud-sync/versions.json",
+      "dist/release/obsidian-cloud-sync-0.1.0.zip",
+      "dist/release/worker/index.js",
+      "dist/release/worker/DEPLOY.md",
+      "dist/release/obsidian-sync-worker-0.1.0.zip",
+    ]) {
+      await writeFile(path.join(fakeRepo, rel), "non-empty", "utf8");
+    }
+    await expect(verifyReleaseArtifactFilesOnDisk(fakeRepo)).rejects.toThrow(
+      /dist\/release\/worker\/cloudflare\.example\.config\.ts/,
+    );
+    await writeFile(
+      path.join(fakeRepo, "dist/release/worker/cloudflare.example.config.ts"),
+      "export default {};",
+      "utf8",
+    );
+    await expect(verifyReleaseArtifactFilesOnDisk(fakeRepo)).resolves.toEqual({
+      pluginVersion: "0.1.0",
+      workerVersion: "0.1.0",
+      verifiedCount: 9,
+    });
   });
 });

@@ -153,7 +153,7 @@ describe("staging-cleanup & QA_TARGET=staging end-to-end teardown", () => {
     const clientWorkDir = await makeTempDir("ocs-sim-staging-cli-");
     const stagingSecret = "simulated-cloudflare-staging-secret-5b";
 
-    // Spin up real workerd + SQLite DO + R2 configured like wrangler env.staging (ALLOW_QA_VAULT_RESET: "true")
+    // Spin up real workerd + SQLite DO + R2 configured like cloudflare.config.ts --mode staging (ALLOW_QA_VAULT_RESET: "true")
     const simulatedStagingServer = await startQaBackendTarget({
       target: "local",
       workDir: serverWorkDir,

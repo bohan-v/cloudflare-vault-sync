@@ -39,6 +39,17 @@ describe("scripts/check-structure.mjs", () => {
     expect(result).toEqual({ ok: true, violations: [] });
   });
 
+  it("ignores generated .cloudflare and .wrangler build directories", async () => {
+    const dir = await createTempRepo({
+      "apps/worker/src/ok.ts": "export const ok = 1;\n",
+      "apps/worker/.cloudflare/types/utils.ts": "export const generated = 1;\n",
+      "apps/worker/.wrangler/tmp/helpers.ts": "export const legacy = 1;\n",
+    });
+
+    const result = await checkStructure({ rootDir: dir });
+    expect(result).toEqual({ ok: true, violations: [] });
+  });
+
   it("counts lines accurately with and without trailing newlines", () => {
     expect(countLines("")).toBe(0);
     expect(countLines("const a = 1;\n")).toBe(1);

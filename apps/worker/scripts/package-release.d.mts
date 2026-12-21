@@ -17,7 +17,7 @@ export function verifyWorkerVersionAndTag(
   workerPkg: Record<string, unknown>,
   expectedTag?: string,
 ): string;
-export function buildExampleWranglerConfig(rawWranglerJsonc: string): string;
+export function buildExampleCloudflareConfig(rawCloudflareConfig: string): string;
 export function verifyWorkerBundleContent(bundleText: string): void;
 export function packageWorkerRelease(
   options?: PackageWorkerReleaseOptions,

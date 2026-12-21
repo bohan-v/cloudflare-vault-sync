@@ -1,7 +1,9 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { copyFile, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   packagePluginRelease,
@@ -10,15 +12,34 @@ import {
   verifyPluginVersionAndBratParity,
 } from "../apps/obsidian-plugin/scripts/package-release.mjs";
 import {
-  buildExampleWranglerConfig,
+  buildExampleCloudflareConfig,
   packageWorkerRelease,
   verifyWorkerBundleContent,
   verifyWorkerVersionAndTag,
 } from "../apps/worker/scripts/package-release.mjs";
 import { extractZipEntries } from "../scripts/release-zip.mjs";
 
+const execFileAsync = promisify(execFile);
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const cfBinPath = path.join(repoRoot, "node_modules", ".bin", "cf");
 const tempDirs: string[] = [];
+
+async function runCfDryRun(
+  cwd: string,
+  extraArgs: readonly string[],
+  isolatedHome: string,
+): Promise<{ readonly stdout: string; readonly stderr: string }> {
+  return execFileAsync(cfBinPath, ["deploy", "--dry-run", ...extraArgs], {
+    cwd,
+    env: {
+      ...process.env,
+      HOME: isolatedHome,
+      XDG_CONFIG_HOME: isolatedHome,
+      CLOUDFLARE_API_TOKEN: "",
+      CLOUDFLARE_ACCOUNT_ID: "",
+    },
+  });
+}
 
 async function makeTempDir(): Promise<string> {
   const dir = await mkdtemp(path.join(tmpdir(), "ocs-release-pkg-test-"));
@@ -180,27 +201,38 @@ describe("Wave 5A release packaging & decoupled workflow verification", () => {
     });
 
     expect(res.version).toBe("0.1.0");
-    expect(res.files).toEqual(["index.js", "wrangler.example.jsonc", "DEPLOY.md"]);
+    expect(res.files).toEqual(["index.js", "cloudflare.example.config.ts", "DEPLOY.md"]);
 
-    const [indexJs, wranglerExample, deployMd, zipBytes] = await Promise.all([
+    const [indexJs, cloudflareExample, deployMd, zipBytes] = await Promise.all([
       readFile(path.join(outDir, "index.js"), "utf8"),
-      readFile(path.join(outDir, "wrangler.example.jsonc"), "utf8"),
+      readFile(path.join(outDir, "cloudflare.example.config.ts"), "utf8"),
       readFile(path.join(outDir, "DEPLOY.md"), "utf8"),
       readFile(zipPath),
     ]);
 
     expect(indexJs).toContain("cloudflare:workers");
     expect(indexJs).toContain("VaultCoordinator");
-    expect(wranglerExample).toContain('"main": "index.js"');
-    expect(wranglerExample).toContain('"new_sqlite_classes": ["VaultCoordinator"]');
-    expect(wranglerExample).toContain('"binding": "BLOBS"');
+    expect(cloudflareExample).toContain('entrypoint: "index.js"');
+    expect(cloudflareExample).not.toContain("src/index.ts");
+    expect(cloudflareExample).toContain("VaultCoordinator");
+    expect(cloudflareExample).toContain('storage: "sqlite"');
+    expect(cloudflareExample).toContain("BLOBS");
+    expect(cloudflareExample).toContain("workersDev: true");
+    expect(cloudflareExample).toContain("previewUrls: false");
     expect(deployMd).toContain("BOOTSTRAP_ENROLLMENT_SECRET");
+    expect(deployMd).toContain("npx cf auth login");
+    expect(deployMd).toContain("npx cf r2 buckets create --name obsidian-sync-blobs");
+    expect(deployMd).toContain(
+      "npx cf workers secrets update BOOTSTRAP_ENROLLMENT_SECRET --type secret_text",
+    );
+    expect(deployMd).toContain("npx cf deploy");
+    expect(deployMd).not.toContain("npx wrangler");
 
     const zipEntries = extractZipEntries(zipBytes);
     expect([...zipEntries.keys()].sort()).toEqual([
       "DEPLOY.md",
+      "cloudflare.example.config.ts",
       "index.js",
-      "wrangler.example.jsonc",
     ]);
 
     expect(() =>
@@ -209,19 +241,83 @@ describe("Wave 5A release packaging & decoupled workflow verification", () => {
     expect(() =>
       verifyWorkerVersionAndTag({ name: "@ocs/worker", version: "0.1.0" }, "plugin-v0.1.0"),
     ).toThrow(/does not match expected worker tag "worker-v0\.1\.0"/);
-    expect(() => buildExampleWranglerConfig('{"name":"x"}')).toThrow();
+    expect(() => buildExampleCloudflareConfig('export default { name: "x" };')).toThrow();
+    expect(() =>
+      buildExampleCloudflareConfig('export default { entrypoint: "src/index.ts" };'),
+    ).toThrow(/missing required VaultCoordinator/);
     expect(() =>
       verifyWorkerBundleContent(
         'import "cloudflare:workers"; import "obsidian"; export class VaultCoordinator {}',
       ),
     ).toThrow(/obsidian/);
+
+    // Exercise actual `cf deploy --dry-run` validation against both source apps/worker and packaged zip output
+    const isolatedHome = await makeTempDir();
+    const workerDir = path.join(repoRoot, "apps", "worker");
+
+    const sourceProdRun = await runCfDryRun(workerDir, [], isolatedHome);
+    const sourceProdOut = `${sourceProdRun.stdout}\n${sourceProdRun.stderr}`;
+    expect(sourceProdOut).toContain(
+      "env.VAULT_COORDINATOR (VaultCoordinator, defined in obsidian-sync-worker)",
+    );
+    expect(sourceProdOut).toContain("env.BLOBS (obsidian-sync-blobs)");
+    expect(sourceProdOut).not.toContain("ALLOW_QA_VAULT_RESET");
+
+    const sourceStagingRun = await runCfDryRun(workerDir, ["--mode", "staging"], isolatedHome);
+    const sourceStagingOut = `${sourceStagingRun.stdout}\n${sourceStagingRun.stderr}`;
+    expect(sourceStagingOut).toContain(
+      "env.VAULT_COORDINATOR (VaultCoordinator, defined in obsidian-sync-worker-staging)",
+    );
+    expect(sourceStagingOut).toContain("env.BLOBS (obsidian-sync-blobs-staging)");
+    expect(sourceStagingOut).toContain('env.ALLOW_QA_VAULT_RESET ("true")');
+
+    await expect(runCfDryRun(workerDir, ["--mode", "stagin"], isolatedHome)).rejects.toThrow(
+      /Unknown Cloudflare config mode "stagin"/,
+    );
+
+    const selfHostDir = await makeTempDir();
+    await Promise.all([
+      copyFile(path.join(outDir, "index.js"), path.join(selfHostDir, "index.js")),
+      copyFile(
+        path.join(outDir, "cloudflare.example.config.ts"),
+        path.join(selfHostDir, "cloudflare.config.ts"),
+      ),
+      writeFile(
+        path.join(selfHostDir, "package.json"),
+        JSON.stringify({
+          name: "ocs-selfhost-dryrun-check",
+          private: true,
+          type: "module",
+          devDependencies: { cf: "^1.2.0", wrangler: "^4.176.0" },
+        }),
+        "utf8",
+      ),
+      symlink(path.join(repoRoot, "node_modules"), path.join(selfHostDir, "node_modules")),
+    ]);
+
+    const pkgProdRun = await runCfDryRun(selfHostDir, [], isolatedHome);
+    const pkgProdOut = `${pkgProdRun.stdout}\n${pkgProdRun.stderr}`;
+    expect(pkgProdOut).toContain(
+      "env.VAULT_COORDINATOR (VaultCoordinator, defined in obsidian-sync-worker)",
+    );
+    expect(pkgProdOut).toContain("env.BLOBS (obsidian-sync-blobs)");
+    expect(pkgProdOut).not.toContain("ALLOW_QA_VAULT_RESET");
+
+    const pkgStagingRun = await runCfDryRun(selfHostDir, ["--mode", "staging"], isolatedHome);
+    const pkgStagingOut = `${pkgStagingRun.stdout}\n${pkgStagingRun.stderr}`;
+    expect(pkgStagingOut).toContain(
+      "env.VAULT_COORDINATOR (VaultCoordinator, defined in obsidian-sync-worker-staging)",
+    );
+    expect(pkgStagingOut).toContain("env.BLOBS (obsidian-sync-blobs-staging)");
+    expect(pkgStagingOut).toContain('env.ALLOW_QA_VAULT_RESET ("true")');
   });
 
   it("keeps plugin and worker GitHub Actions release workflows decoupled and complete", async () => {
-    const [pluginWf, workerWf, opsDoc, readmeDoc] = await Promise.all([
+    const [pluginWf, workerWf, opsDoc, checklistDoc, readmeDoc] = await Promise.all([
       readFile(path.join(repoRoot, ".github/workflows/release-plugin.yml"), "utf8"),
       readFile(path.join(repoRoot, ".github/workflows/release-worker.yml"), "utf8"),
       readFile(path.join(repoRoot, "docs/self-hosting-and-ops.md"), "utf8"),
+      readFile(path.join(repoRoot, "docs/qa-mobile-checklist.md"), "utf8"),
       readFile(path.join(repoRoot, "README.md"), "utf8"),
     ]);
 
@@ -239,19 +335,30 @@ describe("Wave 5A release packaging & decoupled workflow verification", () => {
     expect(workerWf).toContain("dry_run:");
     expect(workerWf).toContain("just validate-pr");
     expect(workerWf).toContain("just package-worker");
-    expect(workerWf).toContain("dist/release/worker/wrangler.example.jsonc");
+    expect(workerWf).toContain("dist/release/worker/cloudflare.example.config.ts");
+    expect(workerWf).not.toContain("wrangler.example.jsonc");
     expect(workerWf).toContain("--latest=false");
 
     expect(opsDoc).toContain("BOOTSTRAP_ENROLLMENT_SECRET");
+    expect(opsDoc).toContain("npx cf auth login");
+    expect(opsDoc).toContain("npx cf r2 buckets create --name obsidian-sync-blobs");
+    expect(opsDoc).toContain("npx cf workers secrets update BOOTSTRAP_ENROLLMENT_SECRET");
+    expect(opsDoc).toContain("npx cf deploy");
+    expect(opsDoc).toContain("npx cf deploy --mode staging");
+    expect(opsDoc).not.toContain("npx wrangler");
     expect(opsDoc).toContain('"service":"worker"');
     expect(opsDoc).toContain('"purgedRevisionCount"');
     expect(opsDoc).toContain("100,000");
     expect(opsDoc).toContain("OCSBAK01");
     expect(opsDoc).toContain("compatibility-and-upgrades.md");
 
+    expect(checklistDoc).toContain("npx cf deploy --mode staging");
+    expect(checklistDoc).not.toContain("wrangler deploy");
+
     expect(readmeDoc).toContain("docs/self-hosting-and-ops.md");
     expect(readmeDoc).toContain("docs/compatibility-and-upgrades.md");
     expect(readmeDoc).toContain("just package-plugin");
     expect(readmeDoc).toContain("just package-worker");
+    expect(readmeDoc).toContain("npx cf deploy");
   });
 });

@@ -20,7 +20,7 @@ Zero-knowledge, end-to-end encrypted (`AES-256-GCM` + `HKDF-SHA256` + `Argon2id`
 Plugin (`plugin-v*.*.*`) and Worker (`worker-v*.*.*`) releases are versioned and published independently on GitHub Releases:
 
 1. **Deploy your Cloudflare Worker backend:**
-   Download `obsidian-sync-worker-<version>.zip` from the latest `worker-v*` GitHub Release (or build from source) and follow the [5-minute setup in `docs/self-hosting-and-ops.md`](docs/self-hosting-and-ops.md#1-5-minute-self-hosted-cloudflare-setup).
+   Download `obsidian-sync-worker-<version>.zip` from the latest `worker-v*` GitHub Release (or build from source and deploy with `npx cf deploy` in `apps/worker`) and follow the [5-minute setup in `docs/self-hosting-and-ops.md`](docs/self-hosting-and-ops.md#1-5-minute-self-hosted-cloudflare-setup) (`npx cf auth login`, `npx cf r2 buckets create --name obsidian-sync-blobs`, `npx cf deploy`, and `npx cf workers secrets update BOOTSTRAP_ENROLLMENT_SECRET --type secret_text`).
 2. **Install via Obsidian BRAT (Beta):**
    - Install the **BRAT** community plugin in Obsidian.
    - Run **BRAT: Add a beta plugin for testing** and enter `bohan-v/obsidian-sync-service`.
@@ -65,6 +65,7 @@ just validate-pr
 - `just validate-pr` — Full gate (`fmt-check`, `lint`, `typecheck`, `structure`, `build`, `test`)
 - `just package-plugin` — Build and verify `dist/release/obsidian-cloud-sync/` + `obsidian-cloud-sync-<version>.zip`
 - `just package-worker` — Build and verify `dist/release/worker/` + `obsidian-sync-worker-<version>.zip`
+- `(cd apps/worker && npx cf deploy --dry-run)` — Validate `cloudflare.config.ts` and bundle Worker upload (`--mode staging` for staging)
 - `just qa-local` — Run Dual-Obsidian macOS + Linux Docker E2E suite against local Miniflare Worker/DO/R2
 - `just qa-staging` — Run Dual-Obsidian E2E suite against isolated `QA_STAGING_URL`
 - `just qa-release-gate` — Run full release gate (`validate-pr`, `package-plugin`, `package-worker`, Dual-Obsidian E2E, hygiene audit, and `dist/release/qa-release-gate-report.{json,md}`)

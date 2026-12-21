@@ -12,40 +12,48 @@ function renderWorkerDeployGuide(version) {
 
 Deploy your zero-knowledge sync backend to Cloudflare's \`$0/mo\` Free Tier in 5 minutes.
 
-## 1. Create R2 Bucket(s)
+## 1. Authenticate & Create R2 Bucket(s)
 
 \`\`\`sh
-npx wrangler r2 bucket create obsidian-sync-blobs
+npx cf auth login
+npx cf r2 buckets create --name obsidian-sync-blobs
 # Optional isolated staging bucket:
-npx wrangler r2 bucket create obsidian-sync-blobs-staging
+npx cf r2 buckets create --name obsidian-sync-blobs-staging
 \`\`\`
 
-## 2. Configure Wrangler
+## 2. Configure Cloudflare CLI & \`cloudflare.config.ts\`
 
 \`\`\`sh
-cp wrangler.example.jsonc wrangler.jsonc
+npm init -y && npm pkg set type=module
+npm install --save-dev cf wrangler
+cp cloudflare.example.config.ts cloudflare.config.ts
 \`\`\`
 
-Edit \`wrangler.jsonc\` only if you changed your Worker \`name\` or R2 \`bucket_name\`. Keep \`new_sqlite_classes: ["VaultCoordinator"]\` intact so Durable Objects run on the Cloudflare SQLite Free Tier.
+Edit \`cloudflare.config.ts\` only if you changed your Worker \`name\` or R2 bucket \`name\`. Keep \`VaultCoordinator: exports.durableObject({ storage: "sqlite" })\` intact so Durable Objects run on the Cloudflare SQLite Free Tier.
 
-## 3. Set Bootstrap Enrollment Secret
+## 3. Deploy Worker & Set Bootstrap Enrollment Secret
+
+\`\`\`sh
+npx cf deploy
+# Optional isolated staging Worker:
+npx cf deploy --mode staging
+\`\`\`
 
 Generate a strong secret (32+ random bytes, e.g. \`openssl rand -base64 32\`) and store it in Cloudflare Secrets:
 
 \`\`\`sh
-npx wrangler secret put BOOTSTRAP_ENROLLMENT_SECRET
+npx cf workers secrets update BOOTSTRAP_ENROLLMENT_SECRET --type secret_text
 # Optional staging secret:
-npx wrangler secret put BOOTSTRAP_ENROLLMENT_SECRET --env staging
+npx cf workers secrets update BOOTSTRAP_ENROLLMENT_SECRET --mode staging --type secret_text
 \`\`\`
 
-## 4. Deploy Worker & Verify Health
+Verify the live health endpoint:
 
 \`\`\`sh
-npx wrangler deploy
 curl -fsS https://<your-worker>.<your-subdomain>.workers.dev/health
 \`\`\`
 
-## 5. Mint Your First One-Time Pairing Code
+## 4. Mint Your First One-Time Pairing Code
 
 \`\`\`sh
 curl -fsS -X POST \\
@@ -80,18 +88,26 @@ export function verifyWorkerVersionAndTag(workerPkg, expectedTag) {
   return version;
 }
 
-export function buildExampleWranglerConfig(rawWranglerJsonc) {
-  if (!rawWranglerJsonc.includes('"main": "src/index.ts"')) {
-    throw new Error('Expected apps/worker/wrangler.jsonc to contain `"main": "src/index.ts"`');
+export function buildExampleCloudflareConfig(rawCloudflareConfig) {
+  if (!rawCloudflareConfig.includes('entrypoint: "src/index.ts"')) {
+    throw new Error(
+      'Expected apps/worker/cloudflare.config.ts to contain `entrypoint: "src/index.ts"`',
+    );
   }
-  const transformed = rawWranglerJsonc.replace('"main": "src/index.ts"', '"main": "index.js"');
+  const transformed = rawCloudflareConfig.replaceAll(
+    'entrypoint: "src/index.ts"',
+    'entrypoint: "index.js"',
+  );
   if (
-    !transformed.includes('"VaultCoordinator"') ||
-    !transformed.includes('"new_sqlite_classes"') ||
-    !transformed.includes('"BLOBS"')
+    transformed.includes("src/index.ts") ||
+    !transformed.includes("VaultCoordinator") ||
+    !transformed.includes('storage: "sqlite"') ||
+    !transformed.includes("BLOBS") ||
+    !transformed.includes("workersDev: true") ||
+    !transformed.includes("previewUrls: false")
   ) {
     throw new Error(
-      "wrangler.example.jsonc is missing required VaultCoordinator SQLite DO or BLOBS R2 bindings",
+      "cloudflare.example.config.ts is missing required VaultCoordinator SQLite DO or BLOBS R2 bindings",
     );
   }
   return transformed;
@@ -121,13 +137,13 @@ export async function packageWorkerRelease(options = {}) {
   const workerDir = path.join(repoRoot, "apps", "worker");
   const outDir = path.resolve(options.outDir ?? path.join(repoRoot, "dist", "release", "worker"));
 
-  const [pkgRaw, wranglerRaw] = await Promise.all([
+  const [pkgRaw, cloudflareConfigRaw] = await Promise.all([
     readFile(path.join(workerDir, "package.json"), "utf8"),
-    readFile(path.join(workerDir, "wrangler.jsonc"), "utf8"),
+    readFile(path.join(workerDir, "cloudflare.config.ts"), "utf8"),
   ]);
   const workerPkg = JSON.parse(pkgRaw);
   const version = verifyWorkerVersionAndTag(workerPkg, options.expectedTag);
-  const exampleWrangler = buildExampleWranglerConfig(wranglerRaw);
+  const exampleCloudflareConfig = buildExampleCloudflareConfig(cloudflareConfigRaw);
 
   const tempBuildDir = await mkdtemp(path.join(tmpdir(), "ocs-pkg-worker-"));
   try {
@@ -141,11 +157,11 @@ export async function packageWorkerRelease(options = {}) {
     await mkdir(outDir, { recursive: true });
 
     const indexDest = path.join(outDir, "index.js");
-    const wranglerDest = path.join(outDir, "wrangler.example.jsonc");
+    const configDest = path.join(outDir, "cloudflare.example.config.ts");
     const deployDest = path.join(outDir, "DEPLOY.md");
 
     await copyFile(path.join(tempBuildDir, "index.js"), indexDest);
-    await writeFile(wranglerDest, exampleWrangler, "utf8");
+    await writeFile(configDest, exampleCloudflareConfig, "utf8");
     await writeFile(deployDest, renderWorkerDeployGuide(version), "utf8");
 
     const bundleText = await readFile(indexDest, "utf8");
@@ -156,7 +172,7 @@ export async function packageWorkerRelease(options = {}) {
     );
     await writeDeterministicZipFromFiles(zipPath, [
       { archivePath: "index.js", sourcePath: indexDest },
-      { archivePath: "wrangler.example.jsonc", sourcePath: wranglerDest },
+      { archivePath: "cloudflare.example.config.ts", sourcePath: configDest },
       { archivePath: "DEPLOY.md", sourcePath: deployDest },
     ]);
 
@@ -164,7 +180,7 @@ export async function packageWorkerRelease(options = {}) {
       version,
       outDir,
       zipPath,
-      files: ["index.js", "wrangler.example.jsonc", "DEPLOY.md"],
+      files: ["index.js", "cloudflare.example.config.ts", "DEPLOY.md"],
     };
   } finally {
     await rm(tempBuildDir, { recursive: true, force: true });

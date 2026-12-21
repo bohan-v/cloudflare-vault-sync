@@ -58,7 +58,7 @@ jobs:
             node apps/worker/scripts/package-release.mjs --tag "worker-v${VERSION}"
           fi
           test -s "dist/release/worker/index.js"
-          test -s "dist/release/worker/wrangler.example.jsonc"
+          test -s "dist/release/worker/cloudflare.example.config.ts"
           test -s "dist/release/worker/DEPLOY.md"
           test -s "dist/release/obsidian-sync-worker-${VERSION}.zip"
           echo "worker_version=${VERSION}" >> "${GITHUB_OUTPUT}"
@@ -71,7 +71,7 @@ jobs:
           if-no-files-found: error
           path: |
             dist/release/worker/index.js
-            dist/release/worker/wrangler.example.jsonc
+            dist/release/worker/cloudflare.example.config.ts
             dist/release/worker/DEPLOY.md
             dist/release/obsidian-sync-worker-${{ steps.pkg.outputs.worker_version }}.zip
 
@@ -90,7 +90,7 @@ jobs:
           ASSETS=(
             "dist/release/obsidian-sync-worker-${WORKER_VERSION}.zip"
             "dist/release/worker/index.js"
-            "dist/release/worker/wrangler.example.jsonc"
+            "dist/release/worker/cloudflare.example.config.ts"
             "dist/release/worker/DEPLOY.md"
           )
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then

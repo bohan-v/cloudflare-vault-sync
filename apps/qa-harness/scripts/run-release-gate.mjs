@@ -112,7 +112,7 @@ export async function verifyReleaseArtifactFilesOnDisk(repoRoot) {
     "dist/release/obsidian-cloud-sync/versions.json",
     `dist/release/obsidian-cloud-sync-${pluginVersion}.zip`,
     "dist/release/worker/index.js",
-    "dist/release/worker/wrangler.example.jsonc",
+    "dist/release/worker/cloudflare.example.config.ts",
     "dist/release/worker/DEPLOY.md",
     `dist/release/obsidian-sync-worker-${workerVersion}.zip`,
   ];

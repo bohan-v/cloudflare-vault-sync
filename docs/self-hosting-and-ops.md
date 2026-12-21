@@ -1,6 +1,6 @@
 # Self-Hosting, `$0/mo` Cloudflare Sizing & Operations Guide
 
-Obsidian Cloud Sync runs entirely on your own Cloudflare account inside the **`$0/mo` Free Tier** using Cloudflare Workers, SQLite Durable Objects (`new_sqlite_classes` + WebSocket Hibernation), and R2 encrypted blob storage.
+Obsidian Cloud Sync runs entirely on your own Cloudflare account inside the **`$0/mo` Free Tier** using Cloudflare Workers, SQLite Durable Objects (`exports.durableObject({ storage: "sqlite" })` + WebSocket Hibernation), and R2 encrypted blob storage.
 
 Zero plaintext file contents, filenames, folder structures, or encryption keys ever leave your devices: the server stores only AEAD (`AES-256-GCM`) ciphertext and `SHA-256` credential hashes.
 
@@ -10,56 +10,66 @@ Zero plaintext file contents, filenames, folder structures, or encryption keys e
 
 ### Prerequisites
 - A Cloudflare account on the **Free** plan (enable Workers and R2 in the Cloudflare dashboard).
-- Node.js `>= 22` (`npx wrangler` authenticates via `npx wrangler login`).
+- Node.js `>= 22` (`npx cf` authenticates via `npx cf auth login`).
 - Either this repository (`apps/worker`) **or** a prebuilt `obsidian-sync-worker-<version>.zip` bundle from GitHub Releases.
 
-### Step 1: Create Your R2 Ciphertext Bucket(s)
+### Step 1: Authenticate & Create Your R2 Ciphertext Bucket(s)
 
 ```sh
-# Production ciphertext bucket
-npx wrangler r2 bucket create obsidian-sync-blobs
+# Authenticate Cloudflare CLI
+npx cf auth login
 
-# Optional isolated staging bucket (used with --env staging)
-npx wrangler r2 bucket create obsidian-sync-blobs-staging
+# Production ciphertext bucket
+npx cf r2 buckets create --name obsidian-sync-blobs
+
+# Optional isolated staging bucket (used with --mode staging)
+npx cf r2 buckets create --name obsidian-sync-blobs-staging
 ```
 
-### Step 2: Review `wrangler.jsonc`
+### Step 2: Review `cloudflare.config.ts`
 
 If deploying from a prebuilt Worker release archive:
 
 ```sh
 unzip obsidian-sync-worker-0.1.0.zip -d obsidian-sync-worker
 cd obsidian-sync-worker
-cp wrangler.example.jsonc wrangler.jsonc
+npm init -y && npm pkg set type=module
+npm install --save-dev cf wrangler
+cp cloudflare.example.config.ts cloudflare.config.ts
 ```
 
-If deploying from source, build workspace packages from the repository root first, then switch to `apps/worker`:
+If deploying from source, install and build workspace packages from the repository root first, then switch to `apps/worker`:
 
 ```sh
+npm ci
 npm run build
 cd apps/worker
 ```
 
-Verify the three core bindings in `wrangler.jsonc`:
-1. **`durable_objects.bindings`**: `{ "name": "VAULT_COORDINATOR", "class_name": "VaultCoordinator" }`.
-2. **`migrations`**: `{ "tag": "v1", "new_sqlite_classes": ["VaultCoordinator"] }` — **`new_sqlite_classes` is mandatory** to run Durable Objects on Cloudflare's Free Tier.
-3. **`r2_buckets`**: `{ "binding": "BLOBS", "bucket_name": "obsidian-sync-blobs" }`.
+Verify the three core configuration entries in `cloudflare.config.ts`:
+1. **`worker.env.VAULT_COORDINATOR`**: `bindings.durableObject({ worker: "obsidian-sync-worker", exportName: "VaultCoordinator" })`.
+2. **`worker.exports.VaultCoordinator`**: `exports.durableObject({ storage: "sqlite" })` — **`storage: "sqlite"` is mandatory** to run Durable Objects on Cloudflare's Free Tier.
+3. **`worker.env.BLOBS`**: `bindings.r2({ name: "obsidian-sync-blobs" })`.
 
-### Step 3: Set `BOOTSTRAP_ENROLLMENT_SECRET`
+### Step 3: Deploy & Set `BOOTSTRAP_ENROLLMENT_SECRET`
 
-Generate a high-entropy admin secret (`32+` random bytes) used solely to mint short-lived device pairing codes and authorize administrative maintenance:
+Deploy the production Worker + `VaultCoordinator` SQLite Durable Object first:
+
+```sh
+npx cf deploy
+```
+
+Generate a high-entropy admin secret (`32+` random bytes) used solely to mint short-lived device pairing codes and authorize administrative maintenance, and store it in Cloudflare Worker Secrets:
 
 ```sh
 openssl rand -base64 32
-npx wrangler secret put BOOTSTRAP_ENROLLMENT_SECRET
+npx cf workers secrets update BOOTSTRAP_ENROLLMENT_SECRET --type secret_text
+
+# Non-interactive / CI alternative via stdin:
+printf '%s' "${BOOTSTRAP_ENROLLMENT_SECRET}" | npx cf workers secrets update BOOTSTRAP_ENROLLMENT_SECRET --type secret_text
 ```
 
-### Step 4: Deploy & Verify
-
-```sh
-# Deploy production Worker + VaultCoordinator SQLite DO
-npx wrangler deploy
-```
+### Step 4: Verify Health
 
 Verify the live health endpoint:
 
@@ -68,13 +78,13 @@ curl -fsS https://<your-worker>.<your-subdomain>.workers.dev/health
 # -> {"status":"ok","service":"worker","protocolVersion":1}
 ```
 
-### Staging vs. Production Isolation (`--env staging`)
+### Staging vs. Production Isolation (`--mode staging`)
 
-`wrangler.jsonc` defines an isolated `env.staging` target (`obsidian-sync-worker-staging` + `obsidian-sync-blobs-staging`) with completely separate Durable Object namespaces, R2 buckets, and Worker secrets:
+`cloudflare.config.ts` defines an isolated `case "staging"` mode (`obsidian-sync-worker-staging` + `obsidian-sync-blobs-staging`) with completely separate Durable Object namespaces, R2 buckets, and Worker secrets:
 
 ```sh
-npx wrangler secret put BOOTSTRAP_ENROLLMENT_SECRET --env staging
-npx wrangler deploy --env staging
+npx cf deploy --mode staging
+npx cf workers secrets update BOOTSTRAP_ENROLLMENT_SECRET --mode staging --type secret_text
 ```
 
 Never point automated E2E tests (`just qa-staging`) at your personal production Worker URL or vault ID.
