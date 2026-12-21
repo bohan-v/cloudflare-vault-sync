@@ -1,6 +1,6 @@
 # Compatibility, Migrations & Rolling-Upgrade Policy
 
-This document defines the wire, storage, and client-format compatibility guarantees enforced across `@ocs/protocol`, `@ocs/sync-core`, `obsidian-cloud-sync`, and `@ocs/worker`.
+This document defines the wire, storage, and client-format compatibility guarantees enforced across `@ocs/protocol`, `@ocs/sync-core`, `cloudflare-vault-sync`, and `@ocs/worker`.
 
 ## 1. Independent Version Axes
 

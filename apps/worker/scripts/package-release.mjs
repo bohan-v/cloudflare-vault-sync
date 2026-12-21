@@ -8,7 +8,7 @@ import { buildWorker } from "./build.mjs";
 const defaultRepoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
 function renderWorkerDeployGuide(version) {
-  return `# Obsidian Cloud Sync Worker — Self-Host Deployment (v${version})
+  return `# Cloudflare Vault Sync Worker — Self-Host Deployment (v${version})
 
 Deploy your zero-knowledge sync backend to Cloudflare's \`$0/mo\` Free Tier in 5 minutes.
 
@@ -63,7 +63,7 @@ curl -fsS -X POST \\
   -d '{"ttlSeconds":600}'
 \`\`\`
 
-Open Obsidian -> **Settings -> Obsidian Cloud Sync**, enter your Worker URL and \`vault-main\`, click **Pair device…**, paste \`ocs_pair_…\`, generate & save your 256-bit Vault Master Key, and sync!
+Open Obsidian -> **Settings -> Cloudflare Vault Sync**, enter your Worker URL and \`vault-main\`, click **Pair device…**, paste \`ocs_pair_…\`, generate & save your 256-bit Vault Master Key, and sync!
 `;
 }
 

@@ -20,7 +20,7 @@ function formatProbeFeedback(snapshot: PluginDiagnosticsSnapshot): string {
     return `Connected to sync server (protocol v${snapshot.protocolVersion}).`;
   }
   if (snapshot.connectionState === "unconfigured") {
-    return "Configure a Server URL before verifying connection.";
+    return "Configure a server URL before verifying connection.";
   }
   return snapshot.lastError
     ? `Sync connection ${snapshot.connectionState}: ${sanitizeErrorGuidance(snapshot.lastError)}`
@@ -121,7 +121,7 @@ function renderConnectionAndModalActions(containerEl: HTMLElement, host: Setting
     });
 
   new Setting(containerEl)
-    .setName("Sync status & recovery")
+    .setName("Sync status and recovery")
     .setDesc("Inspect live sync queue, WebSocket state, conflicts, and bulk-delete gates.")
     .addButton((button) => {
       button.setButtonText("Open inspector").onClick(() => {
@@ -186,7 +186,7 @@ export function renderPluginSettingsTab(containerEl: HTMLElement, host: Settings
   const current = host.getSettings();
   addTextSetting(containerEl, {
     name: "Server URL",
-    desc: "HTTPS (or local HTTP) base URL of your Obsidian Cloud Sync Worker.",
+    desc: "HTTPS (or local HTTP) base URL of your Cloudflare Worker.",
     placeholder: "https://sync.example.com",
     value: current.serverUrl,
     onSave: (serverUrl) => host.updateSettings({ serverUrl }),
@@ -207,5 +207,6 @@ export function renderPluginSettingsTab(containerEl: HTMLElement, host: Settings
   });
 
   renderConnectionAndModalActions(containerEl, host);
+  new Setting(containerEl).setName("Selective checkout").setHeading();
   renderSelectiveCheckoutSection(containerEl, host);
 }

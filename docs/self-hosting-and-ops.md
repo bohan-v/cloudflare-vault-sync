@@ -1,6 +1,6 @@
 # Self-Hosting, `$0/mo` Cloudflare Sizing & Operations Guide
 
-Obsidian Cloud Sync runs entirely on your own Cloudflare account inside the **`$0/mo` Free Tier** using Cloudflare Workers, SQLite Durable Objects (`exports.durableObject({ storage: "sqlite" })` + WebSocket Hibernation), and R2 encrypted blob storage.
+Cloudflare Vault Sync runs entirely on your own Cloudflare account inside the **`$0/mo` Free Tier** using Cloudflare Workers, SQLite Durable Objects (`exports.durableObject({ storage: "sqlite" })` + WebSocket Hibernation), and R2 encrypted blob storage.
 
 Zero plaintext file contents, filenames, folder structures, or encryption keys ever leave your devices: the server stores only AEAD (`AES-256-GCM`) ciphertext and `SHA-256` credential hashes.
 
@@ -112,7 +112,7 @@ The Durable Object stores only `SHA-256(pairingCode)` and marks `consumed_at` at
 
 ### Pairing Your First Device (Initial Vault Enrollment)
 
-1. Open **Obsidian -> Settings -> Obsidian Cloud Sync**.
+1. Open **Obsidian -> Settings -> Cloudflare Vault Sync**.
 2. Set **Server URL** (`https://<your-worker>.<your-subdomain>.workers.dev`), **Vault ID** (`vault-personal`), and **Device label** (e.g. `MacBook Pro`).
 3. Click **Verify connection** to confirm protocol and format compatibility.
 4. Click **Pair device…** (or run command `Pair device with sync server`):
@@ -120,13 +120,13 @@ The Durable Object stores only `SHA-256(pairingCode)` and marks `consumed_at` at
    - Click **Generate fresh key** to generate a client-side 256-bit `Vault Master Key` (`43`-character base64url string).
    - **Save the Vault Master Key in your password manager.** Because encryption is zero-knowledge, the server never receives your VMK and cannot recover it.
    - Click **Pair device**.
-5. Credentials (`ocs_dev_…` device token, `dev_…` device ID, and base64url VMK) are stored inside Obsidian's native OS Keychain (`app.secretStorage` — macOS/iOS Keychain, Android Keystore, Windows Credential Manager, Linux Secret Service) under vault-scoped keys (`ocs-v1-<slug>-<hash12>-*`) and are **never** written to `.obsidian/plugins/obsidian-cloud-sync/data.json`.
+5. Credentials (`ocs_dev_…` device token, `dev_…` device ID, and base64url VMK) are stored inside Obsidian's native OS Keychain (`app.secretStorage` — macOS/iOS Keychain, Android Keystore, Windows Credential Manager, Linux Secret Service) under vault-scoped keys (`ocs-v1-<slug>-<hash12>-*`) and are **never** written to `.obsidian/plugins/cloudflare-vault-sync/data.json`.
 
 ### Pairing Additional Desktop & Mobile Devices (iOS / Android / Linux / Windows)
 
 1. Mint a fresh one-time `ocs_pair_…` code for the same `VAULT_ID`.
 2. On the second device, configure the same **Server URL** and **Vault ID**, open **Pair device…**, enter the new `ocs_pair_…` code, **paste your existing 43-character Vault Master Key**, and click **Pair device**.
-3. **Optional Selective Checkout on Mobile:** In **Settings -> Obsidian Cloud Sync**, configure comma- or newline-separated **Included folders** (e.g. `Notes, Daily`) or **Excluded folders** (e.g. `Archive, RawMedia`). Unselected remote paths stay tracked in `deferredRemoteRecords` without downloading R2 blobs onto mobile storage and without deleting files on other devices.
+3. **Optional Selective Checkout on Mobile:** In **Settings -> Cloudflare Vault Sync**, configure comma- or newline-separated **Included folders** (e.g. `Notes, Daily`) or **Excluded folders** (e.g. `Archive, RawMedia`). Unselected remote paths stay tracked in `deferredRemoteRecords` without downloading R2 blobs onto mobile storage and without deleting files on other devices.
 
 ### Listing & Revoking a Lost or Retired Device
 
@@ -189,7 +189,7 @@ Assumed active workload: **3 paired devices** (macOS laptop, Linux workstation, 
 
 ### Standalone Encrypted Backups (`"OCSBAK01"`) & Offline Restore
 
-Obsidian Cloud Sync exports self-contained, authenticated binary archives (`magic = "OCSBAK01"`) that require **zero server connectivity** to decrypt and restore:
+Cloudflare Vault Sync exports self-contained, authenticated binary archives (`magic = "OCSBAK01"`) that require **zero server connectivity** to decrypt and restore:
 
 - **Exporting an archive:**
   `await plugin.exportBackupArchive({ passphrase: "strong-recovery-passphrase" })` (or VMK-direct mode when `passphrase` is omitted) derives a domain-separated `backupKey` (`HKDF-SHA256`, `info = "ocs/v1/backup"`), wraps the 256-bit VMK with `Argon2id` when a passphrase is supplied, and encrypts the canonical file manifest + payloads under `AES-256-GCM` with header-bound AAD.
@@ -214,7 +214,7 @@ Every live file's head revision is always preserved during compaction, and long-
 
 ### Rolling Upgrades & Safe Rollback
 
-Plugin (`plugin-v*.*.*`) and Worker (`worker-v*.*.*`) releases are decoupled:
+Plugin (`<version>` bare SemVer, e.g. `0.1.0`) and Worker (`worker-v*.*.*`, e.g. `worker-v0.1.0`) releases are decoupled:
 - Deploy Worker updates before or independently of plugin updates; additive schema migrations (`VAULT_SCHEMA_VERSION`) are backward-compatible and safe to roll back to `vN-1` as long as `minClientFormatVersion` has not been raised.
 - If a vault explicitly raises `minClientFormatVersion` above an older device's format version, that client enters **`Cloud Sync: Upgrade required (vN)`** (`SafePauseUpgradeRequired`), preserving all local files and queued IndexedDB journal operations untouched until the plugin is updated.
 - See [`docs/compatibility-and-upgrades.md`](./compatibility-and-upgrades.md) for the complete compatibility matrix, migration invariants, and rollback procedures.

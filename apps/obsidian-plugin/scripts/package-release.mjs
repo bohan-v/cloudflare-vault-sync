@@ -62,9 +62,33 @@ export function verifyPluginVersionAndBratParity({
   if (typeof version !== "string" || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) {
     throw new Error(`Invalid manifest.json version "${String(version)}"`);
   }
-  if (appManifest.id !== "obsidian-cloud-sync") {
+  if (appManifest.id !== "cloudflare-vault-sync") {
     throw new Error(
-      `manifest.json id must be "obsidian-cloud-sync"; got "${String(appManifest.id)}"`,
+      `manifest.json id must be "cloudflare-vault-sync"; got "${String(appManifest.id)}"`,
+    );
+  }
+  if (typeof appManifest.name !== "string" || appManifest.name.trim().length === 0) {
+    throw new Error("manifest.json name must be a non-empty string");
+  }
+  if (/obsidian|plugin/i.test(appManifest.name)) {
+    throw new Error(
+      `manifest.json name "${appManifest.name}" must not contain "Obsidian" or "Plugin" per Community Directory rules`,
+    );
+  }
+  if (
+    typeof appManifest.description !== "string" ||
+    appManifest.description.length < 10 ||
+    appManifest.description.length > 250 ||
+    !/[.!?]$/.test(appManifest.description) ||
+    /obsidian/i.test(appManifest.description)
+  ) {
+    throw new Error(
+      'manifest.json description must be 10..250 chars, end with terminal punctuation, and omit "Obsidian"',
+    );
+  }
+  if (typeof appManifest.authorUrl !== "string" || !appManifest.authorUrl.startsWith("https://")) {
+    throw new Error(
+      `manifest.json authorUrl must be an https:// URL; got "${String(appManifest.authorUrl)}"`,
     );
   }
   if (appManifest.isDesktopOnly !== false) {
@@ -94,10 +118,14 @@ export function verifyPluginVersionAndBratParity({
     );
   }
   if (expectedTag !== undefined) {
-    const expected = `plugin-v${version}`;
-    if (expectedTag !== expected) {
+    if (/^(?:v|plugin-v)/i.test(expectedTag)) {
       throw new Error(
-        `Git release tag "${expectedTag}" does not match expected plugin tag "${expected}"`,
+        `Git release tag "${expectedTag}" must be bare SemVer "${version}" without a "v" or "plugin-v" prefix (required by Obsidian Community Plugins & BRAT)`,
+      );
+    }
+    if (expectedTag !== version) {
+      throw new Error(
+        `Git release tag "${expectedTag}" does not match expected plugin tag "${version}"`,
       );
     }
   }
@@ -144,6 +172,76 @@ export function verifyPluginBundleContent(bundleText) {
   }
 }
 
+function splitTopLevelCommas(selectorGroup) {
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < selectorGroup.length; i += 1) {
+    const ch = selectorGroup[i];
+    if (ch === "(" || ch === "[") depth += 1;
+    else if ((ch === ")" || ch === "]") && depth > 0) depth -= 1;
+    else if (ch === "," && depth === 0) {
+      parts.push(selectorGroup.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(selectorGroup.slice(start));
+  return parts;
+}
+
+function assertScopedCssBlocks(cssBody) {
+  let cursor = 0;
+  while (cursor < cssBody.length) {
+    while (cursor < cssBody.length && /\s/.test(cssBody[cursor])) cursor += 1;
+    if (cursor >= cssBody.length) break;
+
+    const openIdx = cssBody.indexOf("{", cursor);
+    if (openIdx === -1) {
+      const trailing = cssBody.slice(cursor).trim();
+      if (trailing.startsWith("@")) {
+        throw new Error(`styles.css disallows global at-rule "${trailing}"`);
+      }
+      break;
+    }
+    const prelude = cssBody.slice(cursor, openIdx).trim();
+    let depth = 1;
+    let closeIdx = openIdx + 1;
+    while (closeIdx < cssBody.length && depth > 0) {
+      if (cssBody[closeIdx] === "{") depth += 1;
+      else if (cssBody[closeIdx] === "}") depth -= 1;
+      closeIdx += 1;
+    }
+    if (depth !== 0) {
+      throw new Error("styles.css contains unbalanced '{' braces");
+    }
+    const innerBody = cssBody.slice(openIdx + 1, closeIdx - 1);
+    cursor = closeIdx;
+
+    if (prelude.startsWith("@")) {
+      if (/^@(?:-[a-z]+-)?keyframes\b/i.test(prelude)) {
+        if (!/^@(?:-[a-z]+-)?keyframes\s+ocs-[A-Za-z0-9_-]+$/i.test(prelude)) {
+          throw new Error(`styles.css @keyframes "${prelude}" must be prefixed with ocs-`);
+        }
+        continue;
+      }
+      if (/^@(?:media|supports|container|layer)\b/i.test(prelude)) {
+        assertScopedCssBlocks(innerBody);
+        continue;
+      }
+      throw new Error(`styles.css disallows global at-rule "${prelude}"`);
+    }
+
+    for (const rawSelector of splitTopLevelCommas(prelude)) {
+      const selector = rawSelector.trim();
+      if (!/^\.ocs(?:\b|-)/.test(selector)) {
+        throw new Error(
+          `styles.css selector "${selector}" must be scoped under .ocs-* to avoid global style leaks`,
+        );
+      }
+    }
+  }
+}
+
 export function verifyPluginStylesheetContent(cssText) {
   if (typeof cssText !== "string" || cssText.trim().length === 0) {
     throw new Error("Packaged styles.css is empty");
@@ -163,13 +261,14 @@ export function verifyPluginStylesheetContent(cssText) {
       "styles.css must use Obsidian CSS custom properties instead of hardcoded colors",
     );
   }
+  assertScopedCssBlocks(cssText.replace(/\/\*[\s\S]*?\*\//g, ""));
 }
 
 export async function packagePluginRelease(options = {}) {
   const repoRoot = path.resolve(options.repoRoot ?? defaultRepoRoot);
   const pluginDir = path.join(repoRoot, "apps", "obsidian-plugin");
   const outDir = path.resolve(
-    options.outDir ?? path.join(repoRoot, "dist", "release", "obsidian-cloud-sync"),
+    options.outDir ?? path.join(repoRoot, "dist", "release", "cloudflare-vault-sync"),
   );
 
   const [pluginPkg, appManifest, rootManifest, appVersions, rootVersions] = await Promise.all([
@@ -218,7 +317,7 @@ export async function packagePluginRelease(options = {}) {
     verifyPluginStylesheetContent(cssText);
 
     const zipPath = path.resolve(
-      options.zipPath ?? path.join(path.dirname(outDir), `obsidian-cloud-sync-${version}.zip`),
+      options.zipPath ?? path.join(path.dirname(outDir), `cloudflare-vault-sync-${version}.zip`),
     );
     await writeDeterministicZipFromFiles(zipPath, [
       { archivePath: "main.js", sourcePath: mainJsDest },
@@ -263,6 +362,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const cliOpts = parseCliArgs(process.argv.slice(2));
   const res = await packagePluginRelease(cliOpts);
   console.log(
-    `Packaged obsidian-cloud-sync v${res.version} -> ${res.outDir} (${path.basename(res.zipPath)})`,
+    `Packaged cloudflare-vault-sync v${res.version} -> ${res.outDir} (${path.basename(res.zipPath)})`,
   );
 }

@@ -38,7 +38,7 @@ export function registerCloudSyncCommands(
   }
   registrar.addCommand({
     id: "verify-connection",
-    name: "Verify sync server connection",
+    name: "Verify server connection",
     callback: () => void host.probeConnection(),
   });
   registrar.addCommand({
@@ -48,7 +48,7 @@ export function registerCloudSyncCommands(
   });
   registrar.addCommand({
     id: "open-sync-inspector",
-    name: "Open Cloud Sync status & recovery inspector",
+    name: "Open sync status and recovery inspector",
     callback: () => {
       host.openSyncInspector();
     },

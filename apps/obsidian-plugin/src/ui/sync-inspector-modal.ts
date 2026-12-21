@@ -89,9 +89,9 @@ export class SyncInspectorModal extends Modal {
   override onOpen(): void {
     this.isOpenFlag = true;
     if (typeof this.setTitle === "function") {
-      this.setTitle("Cloud Sync Status & Recovery Inspector");
+      this.setTitle("Sync status and recovery inspector");
     } else if (this.titleEl) {
-      this.titleEl.textContent = "Cloud Sync Status & Recovery Inspector";
+      this.titleEl.textContent = "Sync status and recovery inspector";
     }
     addClassIfSupported(this.modalEl, "ocs-modal");
     addClassIfSupported(this.contentEl, "ocs-inspector-modal");
@@ -203,7 +203,7 @@ export class SyncInspectorModal extends Modal {
       await fn();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      new Notice(`Cloud Sync action failed: ${sanitizeErrorGuidance(msg)}`);
+      new Notice(`Sync action failed: ${sanitizeErrorGuidance(msg)}`);
     } finally {
       this.actionInFlight = false;
       if (this.isOpenFlag) {

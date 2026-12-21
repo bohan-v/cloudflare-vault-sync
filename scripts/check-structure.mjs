@@ -195,7 +195,7 @@ function validateRingSpecifier(context, specifier) {
   const isNode = isNodeBuiltinSpecifier(specifier) || pkg === "@types/node";
   const isCloudflare = specifier.startsWith("cloudflare:") || pkg === "@cloudflare/workers-types";
   const isWorkspacePkg =
-    specifier === "@ocs" || specifier.startsWith("@ocs/") || pkg === "obsidian-cloud-sync";
+    specifier === "@ocs" || specifier.startsWith("@ocs/") || pkg === "cloudflare-vault-sync";
 
   if (workspaceKey === "packages/protocol") {
     if (isWorkspacePkg || pkg === "obsidian" || isCloudflare || isNode) {
@@ -213,7 +213,7 @@ function validateRingSpecifier(context, specifier) {
       return `apps/obsidian-plugin (Ring 3 Client) cannot import "${specifier}".`;
     }
   } else if (workspaceKey === "apps/worker") {
-    if (pkg === "obsidian" || pkg === "obsidian-cloud-sync" || pkg === "@ocs/qa-harness") {
+    if (pkg === "obsidian" || pkg === "cloudflare-vault-sync" || pkg === "@ocs/qa-harness") {
       return `apps/worker (Ring 3 Server) cannot import "${specifier}".`;
     }
   }

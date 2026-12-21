@@ -125,7 +125,7 @@ function createScopedObsidianApp(basePath: string) {
   };
 }
 
-describe("obsidian-cloud-sync Wave 3A IndexedDB state store, offline journal, bulk-delete & recovery", () => {
+describe("cloudflare-vault-sync Wave 3A IndexedDB state store, offline journal, bulk-delete & recovery", () => {
   const pluginManifest: PluginManifest = manifest;
   let tempDir = "";
   let mf: Miniflare;

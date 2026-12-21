@@ -199,7 +199,7 @@ async function waitForCondition(
   throw new Error(`Timed out waiting for condition: ${msg}`);
 }
 
-describe("obsidian-cloud-sync Wave 2A plugin integration (pairDevice, syncNow, binary adapter, WS & revocation)", () => {
+describe("cloudflare-vault-sync Wave 2A plugin integration (pairDevice, syncNow, binary adapter, WS & revocation)", () => {
   const pluginManifest: PluginManifest = manifest;
   let tempDir = "";
   let mf: Miniflare;
@@ -262,7 +262,7 @@ describe("obsidian-cloud-sync Wave 2A plugin integration (pairDevice, syncNow, b
       "Assets/icon.png",
       subView.buffer.slice(subView.byteOffset, subView.byteOffset + subView.byteLength),
     );
-    peerAVault.putText(".obsidian/plugins/obsidian-cloud-sync/data.json", '{"qaMode":true}');
+    peerAVault.putText(".obsidian/plugins/cloudflare-vault-sync/data.json", '{"qaMode":true}');
     peerAVault.putText(".trash/Deleted.md", "ignored");
 
     const pluginA = new ObsidianCloudSyncPlugin(peerAVault.app, pluginManifest, {

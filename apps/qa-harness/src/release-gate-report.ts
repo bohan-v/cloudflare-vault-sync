@@ -245,7 +245,7 @@ export function formatReleaseGateMarkdown(report: GateTypes.QaReleaseGateReport)
       : "- None (clean run)";
 
   return [
-    "# Obsidian Cloud Sync — QA Release-Gate Report",
+    "# Cloudflare Vault Sync — QA Release-Gate Report",
     "",
     `- **Automated Gate Verdict:** **${report.overallAutomatedStatus}**`,
     `- **Target:** \`${report.target}\``,

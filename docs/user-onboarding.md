@@ -84,19 +84,19 @@ You only do this section once, even if you later sync three or four separate vau
 
 ## Set up your first vault on desktop (macOS, Windows, Linux)
 
-1. **Install and enable Obsidian Cloud Sync in your vault:**
+1. **Install and enable Cloudflare Vault Sync in your vault:**
 
-   - **Manual `.zip` install (private or alpha builds):** Download `obsidian-cloud-sync-<version>.zip` (or build locally from source with `just package-plugin`, which writes `dist/release/obsidian-cloud-sync-0.1.0.zip`) and extract it into your vault's plugin directory:
+   - **Manual `.zip` install (private or alpha builds):** Download `cloudflare-vault-sync-<version>.zip` (or build locally from source with `just package-plugin`, which writes `dist/release/cloudflare-vault-sync-0.1.0.zip`) and extract it into your vault's plugin directory:
      ```sh
-     mkdir -p "<vault>/.obsidian/plugins/obsidian-cloud-sync"
-     unzip obsidian-cloud-sync-0.1.0.zip -d "<vault>/.obsidian/plugins/obsidian-cloud-sync"
+     mkdir -p "<vault>/.obsidian/plugins/cloudflare-vault-sync"
+     unzip cloudflare-vault-sync-0.1.0.zip -d "<vault>/.obsidian/plugins/cloudflare-vault-sync"
      ```
-     In Obsidian, open **Settings -> Community plugins**, turn on community plugins if Restricted Mode is active, reload plugins, and enable **Obsidian Cloud Sync**.
+     In Obsidian, open **Settings -> Community plugins**, turn on community plugins if Restricted Mode is active, reload plugins, and enable **Cloudflare Vault Sync**.
 
-   - **BRAT beta install (once the repository is public):** Install **BRAT** from **Settings -> Community plugins**, run **BRAT: Add a beta plugin for testing**, enter `bohan-v/obsidian-sync-service`, and enable **Obsidian Cloud Sync** in **Settings -> Community plugins**.
+   - **BRAT beta install (once the repository is public):** Install **BRAT** from **Settings -> Community plugins**, run **BRAT: Add a beta plugin for testing**, enter `bohan-v/cloudflare-vault-sync`, and enable **Cloudflare Vault Sync** in **Settings -> Community plugins**.
 
 2. **Configure your server and Vault ID:**
-   Open **Settings -> Obsidian Cloud Sync** and fill in:
+   Open **Settings -> Cloudflare Vault Sync** and fill in:
    - **Server URL:** `https://<worker>.<subdomain>.workers.dev`
    - **Vault ID:** `vault-studio` (use `1..128` ASCII letters, numbers, `-`, `_`, or `.`, with no spaces)
    - **Device label:** `MacBook Pro`
@@ -117,14 +117,14 @@ You only do this section once, even if you later sync three or four separate vau
    > **Important:** `vault-studio` in the URL path must match **Vault ID** in Obsidian settings character-for-character, including uppercase/lowercase letters.
 
 4. **Pair your desktop and save your Vault Master Key:**
-   1. In **Settings -> Obsidian Cloud Sync**, click **Pair device…** (or run `Pair device with sync server` from the Command Palette).
+   1. In **Settings -> Cloudflare Vault Sync**, click **Pair device…** (or run `Pair device with sync server` from the Command Palette).
    2. Paste the `ocs_pair_…` token into **One-time pairing code**.
    3. Click **Generate fresh key**.
    4. Click **Copy key** and save the 43-character **Vault Master Key** in 1Password, Apple Passwords/Keychain, or Bitwarden immediately. Your Cloudflare server never receives this key and cannot recover it.
    5. Click **Pair device**, verify you saved the key on the confirmation banner, and click **Done**.
 
 5. **What happens next:**
-   Obsidian Cloud Sync encrypts your existing vault files locally (`AES-256-GCM`), uploads the ciphertext blobs, opens a live WebSocket to your vault's Durable Object, and updates the bottom status bar to **`Cloud Sync: Synced`**. From now on, edits sync automatically about 3 seconds after Obsidian saves, with no manual push step.
+   Cloudflare Vault Sync encrypts your existing vault files locally (`AES-256-GCM`), uploads the ciphertext blobs, opens a live WebSocket to your vault's Durable Object, and updates the bottom status bar to **`Cloud Sync: Synced`**. From now on, edits sync automatically about 3 seconds after Obsidian saves, with no manual push step.
 
 ---
 
@@ -141,28 +141,28 @@ You only do this section once, even if you later sync three or four separate vau
 
 - **Option A: BRAT (public beta releases on iOS, Android, or desktop)**
   1. Open **Settings -> Community plugins**, turn on community plugins, and install **BRAT**.
-  2. Open **BRAT -> Add a beta plugin for testing** and enter `bohan-v/obsidian-sync-service`.
-  3. Enable **Obsidian Cloud Sync** under **Settings -> Community plugins**.
+  2. Open **BRAT -> Add a beta plugin for testing** and enter `bohan-v/cloudflare-vault-sync`.
+  3. Enable **Cloudflare Vault Sync** under **Settings -> Community plugins**.
 
 - **Option B: Private or local `.zip` on iPhone (working around iOS Files hiding `.obsidian`)**
   Because the iOS Files app hides dot-prefixed folders like `.obsidian`, you cannot browse into `.obsidian/plugins/` on an iPhone. Instead, pack a pre-wired vault folder on your Mac in 4 commands (replace `Studio` with the local vault folder name you want on your iPhone):
   ```sh
-  mkdir -p "Studio/.obsidian/plugins/obsidian-cloud-sync"
-  unzip -q obsidian-cloud-sync-0.1.0.zip -d "Studio/.obsidian/plugins/obsidian-cloud-sync"
-  printf '["obsidian-cloud-sync"]\n' > "Studio/.obsidian/community-plugins.json"
+  mkdir -p "Studio/.obsidian/plugins/cloudflare-vault-sync"
+  unzip -q cloudflare-vault-sync-0.1.0.zip -d "Studio/.obsidian/plugins/cloudflare-vault-sync"
+  printf '["cloudflare-vault-sync"]\n' > "Studio/.obsidian/community-plugins.json"
   zip -rq Studio-Phone.zip "Studio"
   ```
   1. AirDrop `Studio-Phone.zip` to your iPhone (or send it via iCloud Drive / Files) and save it into **Files -> On My iPhone -> Obsidian**.
   2. Tap `Studio-Phone.zip` once in iOS Files to extract the `Studio` vault folder (you can delete `Studio-Phone.zip` afterward).
-  3. Open Obsidian on your iPhone, tap **Studio** in the vault list, and tap **Trust author and enable plugins**. **Obsidian Cloud Sync** loads already enabled.
+  3. Open Obsidian on your iPhone, tap **Studio** in the vault list, and tap **Trust author and enable plugins**. **Cloudflare Vault Sync** loads already enabled.
 
 - **Android or a second laptop (private or local `.zip`):**
-  Extract `obsidian-cloud-sync-0.1.0.zip` directly into `<vault>/.obsidian/plugins/obsidian-cloud-sync/`, reload plugins under **Settings -> Community plugins**, and enable **Obsidian Cloud Sync**.
+  Extract `cloudflare-vault-sync-0.1.0.zip` directly into `<vault>/.obsidian/plugins/cloudflare-vault-sync/`, reload plugins under **Settings -> Community plugins**, and enable **Cloudflare Vault Sync**.
 
 ### 3. Optional: apply selective checkout before pairing on mobile
 
 If your vault contains large archive or raw media folders that you do not want downloaded onto phone storage:
-1. Open **Settings -> Obsidian Cloud Sync** on your phone before pairing.
+1. Open **Settings -> Cloudflare Vault Sync** on your phone before pairing.
 2. Fill **Included folders** (for example `Notes, Daily`) or **Excluded folders** (for example `Archive, Attachments/Raw`) with comma- or newline-separated folder prefixes.
 3. Tap **Apply selective checkout**.
 
@@ -177,7 +177,7 @@ Unselected folders are skipped during initial download on your phone. They remai
      -H "Content-Type: application/json" \
      -d '{"ttlSeconds": 600}'
    ```
-2. On your phone or second computer, open **Settings -> Obsidian Cloud Sync**, enter the exact same **Server URL** and **Vault ID** (`vault-studio`), set **Device label** (for example `iPhone`), and tap **Verify connection**.
+2. On your phone or second computer, open **Settings -> Cloudflare Vault Sync**, enter the exact same **Server URL** and **Vault ID** (`vault-studio`), set **Device label** (for example `iPhone`), and tap **Verify connection**.
 3. Tap **Pair device…** and paste the new `ocs_pair_…` code into **One-time pairing code**.
 4. Paste the **exact 43-character Vault Master Key** you saved in your password manager during desktop setup into **Vault Master Key (256-bit base64url)**.
    > **Do not tap Generate fresh key on a second device.** Generating a new key creates a different encryption key that cannot decrypt the files already uploaded by your first device.
@@ -201,7 +201,7 @@ Suppose you maintain three separate vaults across different combinations of devi
 | Setting or credential | Shared or separate? | Rule across multiple vaults |
 | :--- | :--- | :--- |
 | **Server URL** | **Same** everywhere | Every vault on every device points to the same `https://<worker>.<subdomain>.workers.dev` URL. |
-| **Plugin folder in `.obsidian/plugins/`** | **Per local vault folder** | Obsidian installs and enables community plugins per vault. Copy/install `obsidian-cloud-sync` into each synced vault's `.obsidian/plugins/` folder. |
+| **Plugin folder in `.obsidian/plugins/`** | **Per local vault folder** | Obsidian installs and enables community plugins per vault. Copy/install `cloudflare-vault-sync` into each synced vault's `.obsidian/plugins/` folder. |
 | **Vault ID** | **Per vault** | Pick one unique ID per vault (`vault-personal`, `vault-studio`, `vault-work`). Every device syncing the same vault uses that vault's exact `Vault ID`. |
 | **One-time pairing code (`ocs_pair_…`)** | **Per device, per vault** | Single-use 10-minute code minted at `/v1/vaults/<VAULT_ID>/pairing-codes`. Never reused across devices or across vaults. |
 | **Vault Master Key (`43` chars)** | **Per vault** (recommended) | Generated once on the first device for that vault, saved in your password manager, and pasted on other devices joining that same vault. |
@@ -209,7 +209,7 @@ Suppose you maintain three separate vaults across different combinations of devi
 
 ### Add a second vault step by step (`vault-work`)
 
-1. Install and enable **Obsidian Cloud Sync** inside the second vault's `<vault-work>/.obsidian/plugins/obsidian-cloud-sync/` folder (via BRAT or `.zip`).
+1. Install and enable **Cloudflare Vault Sync** inside the second vault's `<vault-work>/.obsidian/plugins/cloudflare-vault-sync/` folder (via BRAT or `.zip`).
 2. Mint a pairing code scoped to `vault-work`:
    ```sh
    curl -fsS -X POST "${WORKER_URL}/v1/vaults/vault-work/pairing-codes" \
@@ -217,8 +217,8 @@ Suppose you maintain three separate vaults across different combinations of devi
      -H "Content-Type: application/json" \
      -d '{"ttlSeconds": 600}'
    ```
-3. On the first device for `vault-work` (for example **MacBook Pro**): open **Settings -> Obsidian Cloud Sync** inside your work vault, enter your existing **Server URL**, set **Vault ID** to `vault-work`, click **Pair device…**, paste the `ocs_pair_…` code, click **Generate fresh key**, save `vault-work`'s new 43-character **Vault Master Key** in your password manager, and click **Pair device** -> **Done**.
-4. On any additional device that should sync `vault-work` (for example **Work Laptop**): install **Obsidian Cloud Sync** in its local work vault, mint another code at `/v1/vaults/vault-work/pairing-codes`, set the same **Server URL** and **Vault ID** (`vault-work`), and pair by pasting `vault-work`'s saved **Vault Master Key**.
+3. On the first device for `vault-work` (for example **MacBook Pro**): open **Settings -> Cloudflare Vault Sync** inside your work vault, enter your existing **Server URL**, set **Vault ID** to `vault-work`, click **Pair device…**, paste the `ocs_pair_…` code, click **Generate fresh key**, save `vault-work`'s new 43-character **Vault Master Key** in your password manager, and click **Pair device** -> **Done**.
+4. On any additional device that should sync `vault-work` (for example **Work Laptop**): install **Cloudflare Vault Sync** in its local work vault, mint another code at `/v1/vaults/vault-work/pairing-codes`, set the same **Server URL** and **Vault ID** (`vault-work`), and pair by pasting `vault-work`'s saved **Vault Master Key**.
 
 ### Can I reuse the same Vault Master Key across all my vaults?
 
@@ -238,8 +238,8 @@ Technically, yes. Every encrypted metadata record and file blob binds `vaultId` 
 
 ### Status bar and recovery inspector
 
-- **On desktop:** Click **`Cloud Sync: ...`** in the bottom status bar to open the **Cloud Sync Status & Recovery Inspector**.
-- **On mobile or keyboard:** Open **Settings -> Obsidian Cloud Sync -> Open inspector**, or run `Open Cloud Sync status & recovery inspector` from the Command Palette.
+- **On desktop:** Click **`Cloud Sync: ...`** in the bottom status bar to open the **Sync status and recovery inspector**.
+- **On mobile or keyboard:** Open **Settings -> Cloudflare Vault Sync -> Open inspector**, or run `Open sync status and recovery inspector` from the Command Palette.
 - **What it shows:** Live `syncState` and `connectionState`, your enrolled `dev_…` device ID, WebSocket status, `Last synced seq`, `Tracked files`, `Queued ops`, `Preserved conflicts`, and the **Approve pending bulk delete** safety button if a large batch deletion was paused (`Cloud Sync: Bulk delete paused (N)`).
 
 ### Offline edits and conflict copies
@@ -251,7 +251,7 @@ Technically, yes. Every encrypted metadata record and file blob binds `vaultId` 
 
 | Symptom or situation | Fix |
 | :--- | :--- |
-| **`"Pairing code is invalid, expired, or already used"`** | Verify **Vault ID** in **Settings -> Obsidian Cloud Sync** matches `/v1/vaults/<VAULT_ID>/pairing-codes` character-for-character (case-sensitive, no trailing spaces). Then mint a fresh `ocs_pair_…` code: codes expire after 10 minutes (`600s`) and work only once, and clicking **Generate fresh key** only generates a local encryption key (not a pairing code). |
+| **`"Pairing code is invalid, expired, or already used"`** | Verify **Vault ID** in **Settings -> Cloudflare Vault Sync** matches `/v1/vaults/<VAULT_ID>/pairing-codes` character-for-character (case-sensitive, no trailing spaces). Then mint a fresh `ocs_pair_…` code: codes expire after 10 minutes (`600s`) and work only once, and clicking **Generate fresh key** only generates a local encryption key (not a pairing code). |
 | **Wrong Vault Master Key pasted on Device #2** (`Cloud Sync: Error` / decryption failure right after pairing) | Mint a fresh `ocs_pair_…` code for that `Vault ID`, open **Pair device…** again on Device #2, paste the new `ocs_pair_…` code, and paste the exact 43-character **Vault Master Key** saved from Device #1. Re-pairing overwrites the wrong key in OS Keychain. |
 | **Lost or retired device** | Find its `dev_…` ID (via `GET ${WORKER_URL}/v1/vaults/${VAULT_ID}/devices` using an active device's `ocs_dev_…` token, or from the Inspector's `Vault & device` row) and revoke it immediately using the command below. |
 

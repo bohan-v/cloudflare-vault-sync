@@ -3,7 +3,8 @@ name: Release Obsidian Plugin
 on:
   push:
     tags:
-      - "plugin-v*.*.*"
+      - "[0-9]+.[0-9]+.[0-9]+"
+      - "[0-9]+.[0-9]+.[0-9]+-*"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -55,30 +56,30 @@ jobs:
           if [ "${REF_TYPE}" = "tag" ]; then
             node apps/obsidian-plugin/scripts/package-release.mjs --tag "${REF_NAME}"
           else
-            node apps/obsidian-plugin/scripts/package-release.mjs --tag "plugin-v${VERSION}"
+            node apps/obsidian-plugin/scripts/package-release.mjs --tag "${VERSION}"
           fi
-          test -s "dist/release/obsidian-cloud-sync/main.js"
-          test -s "dist/release/obsidian-cloud-sync/manifest.json"
-          test -s "dist/release/obsidian-cloud-sync/styles.css"
-          test -s "dist/release/obsidian-cloud-sync/versions.json"
-          test -s "dist/release/obsidian-cloud-sync-${VERSION}.zip"
+          test -s "dist/release/cloudflare-vault-sync/main.js"
+          test -s "dist/release/cloudflare-vault-sync/manifest.json"
+          test -s "dist/release/cloudflare-vault-sync/styles.css"
+          test -s "dist/release/cloudflare-vault-sync/versions.json"
+          test -s "dist/release/cloudflare-vault-sync-${VERSION}.zip"
           echo "plugin_version=${VERSION}" >> "${GITHUB_OUTPUT}"
         id: pkg
 
       - name: Upload packaged plugin release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: obsidian-cloud-sync-${{ steps.pkg.outputs.plugin_version }}
+          name: cloudflare-vault-sync-${{ steps.pkg.outputs.plugin_version }}
           if-no-files-found: error
           path: |
-            dist/release/obsidian-cloud-sync/main.js
-            dist/release/obsidian-cloud-sync/manifest.json
-            dist/release/obsidian-cloud-sync/styles.css
-            dist/release/obsidian-cloud-sync/versions.json
-            dist/release/obsidian-cloud-sync-${{ steps.pkg.outputs.plugin_version }}.zip
+            dist/release/cloudflare-vault-sync/main.js
+            dist/release/cloudflare-vault-sync/manifest.json
+            dist/release/cloudflare-vault-sync/styles.css
+            dist/release/cloudflare-vault-sync/versions.json
+            dist/release/cloudflare-vault-sync-${{ steps.pkg.outputs.plugin_version }}.zip
 
       - name: Publish GitHub Release (alpha zip + BRAT + Community Directory assets)
-        if: startsWith(github.ref, 'refs/tags/plugin-v') && inputs.dry_run != true
+        if: startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref_name, 'worker-') && !startsWith(github.ref_name, 'v') && inputs.dry_run != true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ github.ref_name }}
@@ -92,11 +93,11 @@ jobs:
             PRERELEASE_ARGS+=("--latest")
           fi
           ASSETS=(
-            "dist/release/obsidian-cloud-sync/main.js"
-            "dist/release/obsidian-cloud-sync/manifest.json"
-            "dist/release/obsidian-cloud-sync/styles.css"
-            "dist/release/obsidian-cloud-sync/versions.json"
-            "dist/release/obsidian-cloud-sync-${PLUGIN_VERSION}.zip"
+            "dist/release/cloudflare-vault-sync/main.js"
+            "dist/release/cloudflare-vault-sync/manifest.json"
+            "dist/release/cloudflare-vault-sync/styles.css"
+            "dist/release/cloudflare-vault-sync/versions.json"
+            "dist/release/cloudflare-vault-sync-${PLUGIN_VERSION}.zip"
           )
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
             gh release upload "${RELEASE_TAG}" "${ASSETS[@]}" --clobber
@@ -104,7 +105,7 @@ jobs:
             gh release create "${RELEASE_TAG}" \
               "${ASSETS[@]}" \
               --verify-tag \
-              --title "Obsidian Cloud Sync Plugin v${PLUGIN_VERSION}" \
+              --title "Cloudflare Vault Sync ${PLUGIN_VERSION}" \
               --generate-notes \
               "${PRERELEASE_ARGS[@]}"
           fi

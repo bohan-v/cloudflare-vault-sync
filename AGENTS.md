@@ -1,4 +1,4 @@
-# AGENTS.md — Obsidian Cloud Sync Engineering Guide
+# AGENTS.md — Cloudflare Vault Sync Engineering Guide
 
 ## 1. Toolchain & Workspace Rules
 
@@ -14,7 +14,7 @@ Dependencies point strictly inward (`Ring 4 / Ring 3 -> Ring 2 -> Ring 1`). `scr
 | :--- | :--- | :--- | :--- |
 | `@ocs/protocol` | `packages/protocol` | Ring 1 | Zero `@ocs/*`, `obsidian`, `cloudflare:*`, or Node built-in (`node:*` / bare) imports. |
 | `@ocs/sync-core` | `packages/sync-core` | Ring 2 | `@ocs/protocol` only. Zero `obsidian`, `cloudflare:*`, or Node built-in imports. |
-| `obsidian-cloud-sync` | `apps/obsidian-plugin` | Ring 3 (Client) | `@ocs/protocol`, `@ocs/sync-core`, `obsidian`. **Zero Node built-in**, `cloudflare:*`, `@ocs/worker`, or `@ocs/qa-harness` imports (preserves iOS/Android WebView parity). |
+| `cloudflare-vault-sync` | `apps/obsidian-plugin` | Ring 3 (Client) | `@ocs/protocol`, `@ocs/sync-core`, `obsidian`. **Zero Node built-in**, `cloudflare:*`, `@ocs/worker`, or `@ocs/qa-harness` imports (preserves iOS/Android WebView parity). |
 | `@ocs/worker` | `apps/worker` | Ring 3 (Server) | `@ocs/protocol` (and `@ocs/sync-core` if pure), `cloudflare:*`. Zero `obsidian` or `@ocs/qa-harness` imports. |
 | `@ocs/qa-harness` | `apps/qa-harness` | Ring 4 (QA) | Cross-platform test runner (`local` / `staging`); never imported by Rings 1–3. |
 
@@ -42,7 +42,7 @@ Enforced on every production source file (`packages/*/src/**`, `apps/*/src/**`):
 - `just typecheck` — Typecheck all workspace `src/` and `test/` projects
 - `just structure` — Run AST structural, complexity, and ring-boundary checks
 - `just build` — Compile packages, CJS plugin `dist/main.js`, and Worker bundle
-- `just package-plugin` — Build and verify `dist/release/obsidian-cloud-sync/` + `obsidian-cloud-sync-<version>.zip`
+- `just package-plugin` — Build and verify `dist/release/cloudflare-vault-sync/` + `cloudflare-vault-sync-<version>.zip`
 - `just package-worker` — Build and verify `dist/release/worker/` + `obsidian-sync-worker-<version>.zip`
 - `just test` — Run all Vitest suites
 - `just validate-pr` — Full gate: `fmt-check`, `lint`, `typecheck`, `structure`, `build`, `test`

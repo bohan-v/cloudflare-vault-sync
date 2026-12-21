@@ -10,7 +10,7 @@ import {
 } from "./safety-fence.js";
 
 const DEFAULT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
-const PLUGIN_ID = "obsidian-cloud-sync";
+const PLUGIN_ID = "cloudflare-vault-sync";
 
 export interface SeededPluginConfig {
   readonly serverUrl: string;

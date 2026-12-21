@@ -69,9 +69,9 @@ export class DevicePairingModal extends Modal {
   override onOpen(): void {
     this.isOpenFlag = true;
     if (typeof this.setTitle === "function") {
-      this.setTitle("Pair Device with Cloud Sync");
+      this.setTitle("Pair device with sync server");
     } else if (this.titleEl) {
-      this.titleEl.textContent = "Pair Device with Cloud Sync";
+      this.titleEl.textContent = "Pair device with sync server";
     }
     addClassIfSupported(this.modalEl, "ocs-modal");
     addClassIfSupported(this.contentEl, "ocs-pairing-modal");

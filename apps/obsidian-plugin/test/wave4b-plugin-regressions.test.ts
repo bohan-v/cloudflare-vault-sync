@@ -109,7 +109,7 @@ async function waitForCondition(predicate: () => boolean, timeoutMs = 5_000): Pr
   throw new Error("Timed out waiting for condition");
 }
 
-describe("obsidian-cloud-sync Wave 4B regressions (live WS 4426 format version, qaClientFormatVersion & paired vault switching)", () => {
+describe("cloudflare-vault-sync Wave 4B regressions (live WS 4426 format version, qaClientFormatVersion & paired vault switching)", () => {
   let tempDir = "";
   let mf: Miniflare;
   let serverUrl = "";
