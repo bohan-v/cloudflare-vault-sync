@@ -33,7 +33,7 @@ describe("vault-seed", () => {
     await mkdir(pluginDist, { recursive: true });
     await writeFile(
       path.join(pluginDist, "manifest.json"),
-      JSON.stringify({ id: "obsidian-cloud-sync", version: "0.1.0" }),
+      JSON.stringify({ id: "cloudflare-vault-sync", version: "0.1.0" }),
       "utf8",
     );
     await writeFile(path.join(pluginDist, "main.js"), "module.exports = {};\n", "utf8");
@@ -73,7 +73,7 @@ describe("vault-seed", () => {
     const communityPlugins = JSON.parse(
       await readFile(path.join(seeded.vaultDir, ".obsidian", "community-plugins.json"), "utf8"),
     ) as unknown;
-    expect(communityPlugins).toEqual(["obsidian-cloud-sync"]);
+    expect(communityPlugins).toEqual(["cloudflare-vault-sync"]);
 
     const pluginData = JSON.parse(await readFile(seeded.pluginDataPath, "utf8")) as unknown;
     expect(pluginData).toEqual({

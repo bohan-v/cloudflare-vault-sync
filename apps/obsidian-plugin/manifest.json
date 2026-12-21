@@ -1,9 +1,10 @@
 {
-  "id": "obsidian-cloud-sync",
-  "name": "Obsidian Cloud Sync",
+  "id": "cloudflare-vault-sync",
+  "name": "Cloudflare Vault Sync",
   "version": "0.1.0",
   "minAppVersion": "1.11.4",
   "description": "End-to-end encrypted vault sync backed by Cloudflare Workers, Durable Objects, and R2.",
   "author": "Bo Han",
+  "authorUrl": "https://github.com/bohan-v",
   "isDesktopOnly": false
 }

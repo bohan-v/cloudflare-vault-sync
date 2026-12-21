@@ -187,7 +187,7 @@ describe("@ocs/sync-core SyncEngine E2EE round-trip, dedup, tamper rejection & E
     ]);
     await storageA.writeBinary("Attachments/diagram.png", pngBytes);
     storageA.writeText(
-      ".obsidian/plugins/obsidian-cloud-sync/data.json",
+      ".obsidian/plugins/cloudflare-vault-sync/data.json",
       '{"secret":"never-sync"}',
     );
     storageA.writeText(".DS_Store", "mac-junk");
@@ -230,7 +230,7 @@ describe("@ocs/sync-core SyncEngine E2EE round-trip, dedup, tamper rejection & E
     expect(storageB.readText("Caf\u00e9/Hello.md")).toBe("# Bonjour Café\nZero-knowledge sync!");
     expect(storageB.readText("Empty.md")).toBe("");
     expect(await storageB.readBinary("Attachments/diagram.png")).toEqual(pngBytes);
-    expect(storageB.files.has(".obsidian/plugins/obsidian-cloud-sync/data.json")).toBe(false);
+    expect(storageB.files.has(".obsidian/plugins/cloudflare-vault-sync/data.json")).toBe(false);
 
     // EchoGuard suppresses async watcher notifications for the inbound write, but allows real edits!
     expect(await engineB.isSuppressedLocalEvent("Caf\u00e9/Hello.md")).toBe(true);

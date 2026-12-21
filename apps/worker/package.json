@@ -2,6 +2,7 @@
   "name": "@ocs/worker",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "dependencies": {
     "@ocs/protocol": "0.1.0"

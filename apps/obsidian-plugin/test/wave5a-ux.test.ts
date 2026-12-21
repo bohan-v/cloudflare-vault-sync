@@ -262,7 +262,7 @@ describe("Wave 5A UX — status presenter, status bar, modals, commands & select
     ).toMatchObject({
       kind: "bulk_delete_paused",
       label: "Cloud Sync: Bulk delete paused (12)",
-      guidance: "Mass deletion paused for safety. Review and approve in the Cloud Sync Inspector.",
+      guidance: "Mass deletion paused for safety. Review and approve in the sync inspector.",
     });
 
     expect(presentSyncStatus(baseDiagnostics({ syncState: "revoked" }))).toMatchObject({
@@ -283,7 +283,7 @@ describe("Wave 5A UX — status presenter, status bar, modals, commands & select
       kind: "upgrade_required",
       label: "Cloud Sync: Upgrade required (v3)",
       guidance:
-        "Local files and queued edits are preserved safely. Update Obsidian Cloud Sync to format v3+ to resume syncing.",
+        "Local files and queued edits are preserved safely. Update Cloudflare Vault Sync to format v3+ to resume syncing.",
     });
 
     const sanitized = sanitizeErrorGuidance(
@@ -325,6 +325,12 @@ describe("Wave 5A UX — status presenter, status bar, modals, commands & select
       "open-sync-inspector",
       "pair-device",
     ]);
+    expect(shim.registeredCommands.map((c) => c.name)).toEqual([
+      "Verify server connection",
+      "Sync vault now",
+      "Open sync status and recovery inspector",
+      "Pair device with sync server",
+    ]);
 
     const statusBarEl = shim.statusBarElements[0];
     expect(statusBarEl?.textContent).toBe("Cloud Sync: Unconfigured");
@@ -335,6 +341,7 @@ describe("Wave 5A UX — status presenter, status bar, modals, commands & select
     statusBarEl?.dispatchFakeEvent("click");
     expect(ShimModal.openModals).toHaveLength(1);
     expect(ShimModal.openModals[0]).toBeInstanceOf(SyncInspectorModal);
+    expect(ShimModal.openModals[0]?.title).toBe("Sync status and recovery inspector");
     ShimModal.openModals[0]?.close();
     expect(ShimModal.openModals).toHaveLength(0);
 
@@ -347,6 +354,7 @@ describe("Wave 5A UX — status presenter, status bar, modals, commands & select
     const pairCmd = shim.registeredCommands.find((c) => c.id === "pair-device");
     pairCmd?.callback?.();
     expect(ShimModal.openModals[0]).toBeInstanceOf(DevicePairingModal);
+    expect(ShimModal.openModals[0]?.title).toBe("Pair device with sync server");
     ShimModal.openModals[0]?.close();
 
     // Legacy update() signature remains backward compatible

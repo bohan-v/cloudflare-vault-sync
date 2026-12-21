@@ -106,11 +106,11 @@ export async function verifyReleaseArtifactFilesOnDisk(repoRoot) {
   const pluginVersion = JSON.parse(pluginManifestRaw).version;
   const workerVersion = JSON.parse(workerPkgRaw).version;
   const requiredRelPaths = [
-    "dist/release/obsidian-cloud-sync/main.js",
-    "dist/release/obsidian-cloud-sync/manifest.json",
-    "dist/release/obsidian-cloud-sync/styles.css",
-    "dist/release/obsidian-cloud-sync/versions.json",
-    `dist/release/obsidian-cloud-sync-${pluginVersion}.zip`,
+    "dist/release/cloudflare-vault-sync/main.js",
+    "dist/release/cloudflare-vault-sync/manifest.json",
+    "dist/release/cloudflare-vault-sync/styles.css",
+    "dist/release/cloudflare-vault-sync/versions.json",
+    `dist/release/cloudflare-vault-sync-${pluginVersion}.zip`,
     "dist/release/worker/index.js",
     "dist/release/worker/cloudflare.example.config.ts",
     "dist/release/worker/DEPLOY.md",

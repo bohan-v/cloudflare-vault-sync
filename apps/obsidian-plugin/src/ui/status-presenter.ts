@@ -28,7 +28,7 @@ const MAX_SANITIZED_ERROR_CHARS = 220;
 
 export function sanitizeErrorGuidance(
   rawError: string | null | undefined,
-  fallback = "Verify your Worker URL, network connection, and device credentials in Cloud Sync settings.",
+  fallback = "Verify your Worker URL, network connection, and device credentials in plugin settings.",
 ): string {
   if (typeof rawError !== "string") {
     return fallback;
@@ -78,8 +78,8 @@ function presentUpgradeRequired(snapshot: PluginDiagnosticsSnapshot): SyncStatus
   const badgeText = version !== null ? `Upgrade required (v${version})` : "Upgrade required";
   const guidance =
     version !== null
-      ? `Local files and queued edits are preserved safely. Update Obsidian Cloud Sync to format v${version}+ to resume syncing.`
-      : "Local files and queued edits are preserved safely. Update Obsidian Cloud Sync to a compatible version to resume syncing.";
+      ? `Local files and queued edits are preserved safely. Update Cloudflare Vault Sync to format v${version}+ to resume syncing.`
+      : "Local files and queued edits are preserved safely. Update Cloudflare Vault Sync to a compatible version to resume syncing.";
   return buildStatus("upgrade_required", badgeText, "warning", guidance, snapshot.connectionState);
 }
 
@@ -104,7 +104,7 @@ function presentHaltedOrPausedCondition(
       "bulk_delete_paused",
       `Bulk delete paused (${snapshot.pendingBulkDeleteCount})`,
       "warning",
-      "Mass deletion paused for safety. Review and approve in the Cloud Sync Inspector.",
+      "Mass deletion paused for safety. Review and approve in the sync inspector.",
       connectionState,
     );
   }

@@ -40,7 +40,7 @@ describe("Smoke Gate #0 — Dual-Obsidian macOS + Linux Docker E2E", () => {
         ]);
 
         for (const diag of [macosDiag, linuxDiag]) {
-          expect(diag.pluginId).toBe("obsidian-cloud-sync");
+          expect(diag.pluginId).toBe("cloudflare-vault-sync");
           expect(diag.protocolVersion).toBe(PROTOCOL_VERSION);
           expect(diag.vaultId).toBe(cluster.vaultId);
           expect(diag.secretBackend).toBe("qa-profile");

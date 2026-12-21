@@ -43,7 +43,7 @@ export class ObsidianVaultStorageAdapter implements VaultStorage {
   }
 
   get configDir(): string {
-    return this.vault.configDir || ".obsidian";
+    return this.vault.configDir || "";
   }
 
   async listFiles(): Promise<readonly string[]> {
@@ -177,7 +177,7 @@ export function resolvePluginVaultStorage(
   override?: VaultStorage,
 ): { readonly vaultStorage: VaultStorage; readonly customConfigDir: string } {
   const vault = (app as { vault?: App["vault"] } | undefined)?.vault;
-  const customConfigDir = vault?.configDir || ".obsidian";
+  const customConfigDir = vault?.configDir || "";
   if (override) {
     return { vaultStorage: override, customConfigDir };
   }

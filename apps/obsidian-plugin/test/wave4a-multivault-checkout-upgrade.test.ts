@@ -150,7 +150,7 @@ function createVaultApp(basePath: string, secretStorage?: ObsidianSecretStorageL
   };
 }
 
-describe("obsidian-cloud-sync Wave 4A multi-vault keychain isolation, IDB v2 migration, selective checkout & SafePauseUpgradeRequired", () => {
+describe("cloudflare-vault-sync Wave 4A multi-vault keychain isolation, IDB v2 migration, selective checkout & SafePauseUpgradeRequired", () => {
   let tempDir = "";
   let mf: Miniflare;
   let serverUrl = "";

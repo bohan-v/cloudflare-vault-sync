@@ -191,6 +191,11 @@ describe("scripts/check-structure.mjs", () => {
         'import "@ocs/worker";',
         'import "@ocs/qa-harness";',
       ].join("\n"),
+      "apps/worker/src/bad.ts": [
+        'import "obsidian";',
+        'import "cloudflare-vault-sync";',
+        'import "@ocs/qa-harness";',
+      ].join("\n"),
     });
 
     const result = await checkStructure({ rootDir: dir });
@@ -204,6 +209,7 @@ describe("scripts/check-structure.mjs", () => {
       "packages/protocol/src/bad.ts": 4,
       "packages/sync-core/src/bad.ts": 5,
       "apps/obsidian-plugin/src/bad.ts": 4,
+      "apps/worker/src/bad.ts": 3,
     });
   });
 });

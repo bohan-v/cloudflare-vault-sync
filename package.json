@@ -1,7 +1,12 @@
 {
-  "name": "obsidian-sync-service",
+  "name": "cloudflare-vault-sync",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bohan-v/cloudflare-vault-sync.git"
+  },
   "type": "module",
   "engines": {
     "node": ">=22"

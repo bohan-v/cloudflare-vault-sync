@@ -11,7 +11,7 @@ import type {
 } from "./peer-types.js";
 import { sleepMs } from "./process-exec.js";
 
-export const SYNC_PLUGIN_ID = "obsidian-cloud-sync";
+export const SYNC_PLUGIN_ID = "cloudflare-vault-sync";
 
 const VALID_CONNECTION_STATES = new Set<PeerConnectionState>([
   "unconfigured",

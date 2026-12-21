@@ -54,11 +54,14 @@ function jsonResponse(status: number, payload: unknown) {
   };
 }
 
-describe("obsidian-cloud-sync plugin", () => {
+describe("cloudflare-vault-sync plugin", () => {
   const pluginManifest: PluginManifest = manifest;
 
-  it("declares mobile-safe manifest with minAppVersion 1.11.4 for SecretStorage", () => {
+  it("declares mobile-safe Community Directory manifest with minAppVersion 1.11.4 for SecretStorage", () => {
     expect(manifest.id).toBe(PLUGIN_ID);
+    expect(manifest.id).toBe("cloudflare-vault-sync");
+    expect(manifest.name).toBe("Cloudflare Vault Sync");
+    expect(manifest.authorUrl).toBe("https://github.com/bohan-v");
     expect(manifest.minAppVersion).toBe("1.11.4");
     expect(manifest.isDesktopOnly).toBe(false);
   });
@@ -247,11 +250,13 @@ describe("obsidian-cloud-sync plugin", () => {
       "Device label",
       "Verify connection",
       "Pair device",
-      "Sync status & recovery",
+      "Sync status and recovery",
+      "Selective checkout",
       "Included folders",
       "Excluded folders",
       "Apply selective checkout",
     ]);
+    expect(container.controls.find((c) => c.name === "Selective checkout")?.isHeading).toBe(true);
 
     await container.controls[0]?.onTextChange?.("http://127.0.0.1:8788/");
     await container.controls[1]?.onTextChange?.("vault-updated");

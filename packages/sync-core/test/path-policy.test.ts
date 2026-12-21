@@ -25,7 +25,7 @@ describe("@ocs/sync-core path-policy", () => {
   });
 
   it("excludes .obsidian/**, .trash/**, .DS_Store, and custom configDir while rejecting traversal inside them", () => {
-    expect(isExcludedVaultPath(".obsidian/plugins/obsidian-cloud-sync/data.json")).toBe(true);
+    expect(isExcludedVaultPath(".obsidian/plugins/cloudflare-vault-sync/data.json")).toBe(true);
     expect(isExcludedVaultPath(".OBSIDIAN/app.json")).toBe(true);
     expect(isExcludedVaultPath(".trash/Old Note.md")).toBe(true);
     expect(isExcludedVaultPath(".DS_Store")).toBe(true);

@@ -348,16 +348,16 @@ describe("release-gate-report & run-release-gate orchestrator", () => {
     // 4. Verifies packaged plugin + worker release artifacts including cloudflare.example.config.ts
     const fakeRepo = await makeTempDir("ocs-gate-artifacts-");
     await mkdir(path.join(fakeRepo, "apps/worker"), { recursive: true });
-    await mkdir(path.join(fakeRepo, "dist/release/obsidian-cloud-sync"), { recursive: true });
+    await mkdir(path.join(fakeRepo, "dist/release/cloudflare-vault-sync"), { recursive: true });
     await mkdir(path.join(fakeRepo, "dist/release/worker"), { recursive: true });
     await writeFile(path.join(fakeRepo, "manifest.json"), '{"version":"0.1.0"}', "utf8");
     await writeFile(path.join(fakeRepo, "apps/worker/package.json"), '{"version":"0.1.0"}', "utf8");
     for (const rel of [
-      "dist/release/obsidian-cloud-sync/main.js",
-      "dist/release/obsidian-cloud-sync/manifest.json",
-      "dist/release/obsidian-cloud-sync/styles.css",
-      "dist/release/obsidian-cloud-sync/versions.json",
-      "dist/release/obsidian-cloud-sync-0.1.0.zip",
+      "dist/release/cloudflare-vault-sync/main.js",
+      "dist/release/cloudflare-vault-sync/manifest.json",
+      "dist/release/cloudflare-vault-sync/styles.css",
+      "dist/release/cloudflare-vault-sync/versions.json",
+      "dist/release/cloudflare-vault-sync-0.1.0.zip",
       "dist/release/worker/index.js",
       "dist/release/worker/DEPLOY.md",
       "dist/release/obsidian-sync-worker-0.1.0.zip",

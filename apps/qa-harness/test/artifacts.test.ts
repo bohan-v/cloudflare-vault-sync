@@ -62,7 +62,7 @@ function stubSyncVaultMethods(getDiag: () => Promise<PeerDiagnosticsSnapshot>) {
 
 function createHealthyMockPeer(): ObsidianPeerHandle {
   const diag: PeerDiagnosticsSnapshot = {
-    pluginId: "obsidian-cloud-sync",
+    pluginId: "cloudflare-vault-sync",
     pluginVersion: "0.1.0",
     protocolVersion: PROTOCOL_VERSION,
     connectionState: "ready",

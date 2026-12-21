@@ -1,6 +1,6 @@
 # Manual Mobile Pre-Release Validation Checklist (iOS & Android)
 
-Complete this ~10–15 minute manual runbook on **iOS** and **Android** before cutting any stable `plugin-v*.*.*` GitHub Release (`task_01ma7xxtac8vy5bt0yg67qk1c1` — Release Gate #6).
+Complete this ~10–15 minute manual runbook on **iOS** and **Android** before cutting any stable `<version>` (e.g. `0.1.0`) plugin GitHub Release (`task_01ma7xxtac8vy5bt0yg67qk1c1` — Release Gate #6).
 
 Automated CI and `just qa-release-gate` verify WebCrypto, IndexedDB, path portability, selective checkout, rolling upgrades, and zero `node:*` built-ins across macOS APFS and Linux `arm64` Docker Obsidian. This checklist validates the remaining mobile-only runtime surfaces: Capacitor WebView lifecycle (`visibilitychange`), OS Keychain (`app.secretStorage`), camera/file-picker attachments, and cellular/Airplane-mode transitions.
 
@@ -15,11 +15,11 @@ Automated CI and `just qa-release-gate` verify WebCrypto, IndexedDB, path portab
 
 ## 1. Install Candidate Build & Verify Keychain Secret Isolation (~2 min)
 
-1. Run `just package-plugin` (or download `obsidian-cloud-sync-<version>.zip` from the candidate workflow run / BRAT beta `bohan-v/obsidian-sync-service`).
-2. Install into `<test-vault>/.obsidian/plugins/obsidian-cloud-sync/` on both **iOS** (via Files / iCloud / BRAT) and **Android** (via Files / ADB / BRAT) alongside one paired desktop test vault.
-3. Enable **Obsidian Cloud Sync** under **Settings -> Community plugins**:
+1. Run `just package-plugin` (or download `cloudflare-vault-sync-<version>.zip` from the candidate workflow run / BRAT beta `bohan-v/cloudflare-vault-sync`).
+2. Install into `<test-vault>/.obsidian/plugins/cloudflare-vault-sync/` on both **iOS** (via Files / iCloud / BRAT) and **Android** (via Files / ADB / BRAT) alongside one paired desktop test vault.
+3. Enable **Cloudflare Vault Sync** under **Settings -> Community plugins**:
    - [ ] Plugin loads cleanly on iOS and Android without any desktop-only warning (`manifest.json` has `"isDesktopOnly": false`).
-4. After pairing in Step 2, inspect `<test-vault>/.obsidian/plugins/obsidian-cloud-sync/data.json`:
+4. After pairing in Step 2, inspect `<test-vault>/.obsidian/plugins/cloudflare-vault-sync/data.json`:
    - [ ] `data.json` contains **zero** `ocs_dev_` device tokens, `qaSecrets`, or base64url Vault Master Keys — credentials reside exclusively in `app.secretStorage` (iOS Keychain / Android Keystore under `ocs-v1-<slug>-<hash12>-*`).
 
 ---
@@ -33,10 +33,10 @@ Automated CI and `just qa-release-gate` verify WebCrypto, IndexedDB, path portab
      -H "Content-Type: application/json" \
      -d '{"ttlSeconds": 600}'
    ```
-2. On mobile, open **Settings -> Obsidian Cloud Sync**, enter the staging **Server URL**, disposable **Vault ID**, and **Device label** (e.g. `iPhone QA` / `Pixel QA`), and tap **Verify connection**:
+2. On mobile, open **Settings -> Cloudflare Vault Sync**, enter the staging **Server URL**, disposable **Vault ID**, and **Device label** (e.g. `iPhone QA` / `Pixel QA`), and tap **Verify connection**:
    - [ ] Notice confirms `Connected to sync server (protocol v1).`
 3. Tap **Pair device…**, paste `ocs_pair_…` and the desktop test vault's 43-character **Vault Master Key**, and tap **Pair device**.
-4. Open **Cloud Sync Status & Recovery Inspector** (via **Settings -> Obsidian Cloud Sync -> Open inspector** or Command Palette `Open Cloud Sync status & recovery inspector`; also check the bottom status bar on desktop):
+4. Open **Sync status and recovery inspector** (via **Settings -> Cloudflare Vault Sync -> Open inspector** or Command Palette `Open sync status and recovery inspector`; also check the bottom status bar on desktop):
    - [ ] Banner shows **Cloud Sync: Synced** (`syncState: idle · connectionState: ready`, `WebSocket: connected`, `Queued ops: 0`).
 
 ---
@@ -67,7 +67,7 @@ Automated CI and `just qa-release-gate` verify WebCrypto, IndexedDB, path portab
 ## 5. Mobile Selective Checkout (`Included folders`) (~2 min)
 
 1. On desktop, create `MobileNotes/Active.md` and `DesktopOnlyArchive/HeavyBundle.pdf` (multi-MB), and let desktop reach `Synced`.
-2. On mobile, open **Settings -> Obsidian Cloud Sync**, set **Included folders** to `MobileNotes`, and tap **Apply selective checkout**:
+2. On mobile, open **Settings -> Cloudflare Vault Sync**, set **Included folders** to `MobileNotes`, and tap **Apply selective checkout**:
    - [ ] `MobileNotes/Active.md` is present on mobile, while `DesktopOnlyArchive/` (and `MobileQA/` if outside `MobileNotes`) is **not** stored on mobile disk.
 3. Edit `MobileNotes/Active.md` on mobile and wait for desktop to sync:
    - [ ] Desktop receives the updated `MobileNotes/Active.md` AND **retains** `DesktopOnlyArchive/HeavyBundle.pdf` untouched (unselected folders are never deleted remotely).
@@ -95,7 +95,7 @@ curl -fsS -X DELETE "${QA_STAGING_URL}/v1/vaults/${VAULT_ID}/qa-reset" \
   -H "Authorization: Bearer ${QA_BOOTSTRAP_ENROLLMENT_SECRET}"
 ```
 
-Copy and paste the completed sign-off block into the release PR or `plugin-v*` GitHub Release notes:
+Copy and paste the completed sign-off block into the release PR or `<version>` plugin GitHub Release notes:
 
 ```markdown
 ### Mobile Pre-Release Validation Sign-Off (`Release Gate #6`)

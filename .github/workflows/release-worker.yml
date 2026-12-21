@@ -100,7 +100,7 @@ jobs:
               "${ASSETS[@]}" \
               --verify-tag \
               --latest=false \
-              --title "Obsidian Cloud Sync Worker v${WORKER_VERSION}" \
+              --title "Cloudflare Vault Sync Worker v${WORKER_VERSION}" \
               --generate-notes \
               "${PRERELEASE_ARGS[@]}"
           fi

@@ -43,7 +43,7 @@ import {
 } from "./settings.js";
 import type { PluginSyncController } from "./sync-controller.js";
 
-export const PLUGIN_ID = "obsidian-cloud-sync";
+export const PLUGIN_ID = "cloudflare-vault-sync";
 export * from "./plugin-wiring.js";
 
 export default class ObsidianCloudSyncPlugin extends Plugin {
